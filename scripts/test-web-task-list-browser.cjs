@@ -1,4 +1,4 @@
-// Task marker layout in real description surfaces, including planner field CSS.
+// Task marker layout in real description surfaces.
 // Run with Playwright on NODE_PATH.
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
@@ -83,23 +83,7 @@ let server, browser;
     }
     assert.equal(await view.evaluate(el => el.scrollWidth > el.clientWidth + 1), false, label + ' has no horizontal overflow');
   };
-  const assertPlannerFields = async proposal => {
-    const fields = await proposal.locator('[name=title], [name=group], [name=acceptance], [name=description]').evaluateAll(fields =>
-      fields.filter(field => field.getClientRects().length).map(field => {
-        const style = getComputedStyle(field);
-        return {name: field.name, width: field.getBoundingClientRect().width, availableWidth: field.parentElement.getBoundingClientRect().width,
-          padding: style.padding, border: style.borderWidth, minHeight: style.minHeight};
-      }));
-    assert.ok(fields.length >= 3);
-    for (const field of fields) {
-      assert.ok(Math.abs(field.width - field.availableWidth) <= 1, JSON.stringify(field));
-      assert.equal(field.padding, '10px 12px', field.name + ' retains text-field padding');
-      assert.equal(field.border, '1px', field.name + ' retains its border');
-      if (field.name === 'description') assert.equal(field.minHeight, '140px');
-      if (field.name === 'acceptance') assert.equal(field.minHeight, '110px');
-    }
-  };
-  const matrix = async (host, surface, proposal) => {
+  const matrix = async (host, surface) => {
     const view = host.locator('.markdown-body');
     await view.waitFor({state: 'visible'});
     for (const theme of ['gruvbox-light', 'gruvbox-dark', 'light', 'dark', 'icy']) {
@@ -110,7 +94,7 @@ let server, browser;
         await view.evaluate(el => el.scrollTop = 0);
         const label = `${surface}-${theme}-${width}`;
         // Capture before asserting so a failing regression has visible evidence.
-        if (proposal || theme === 'gruvbox-light') await page.screenshot({path: path.join(temporary, label + '.png')});
+        if (theme === 'gruvbox-light') await page.screenshot({path: path.join(temporary, label + '.png')});
         await assertLayout(view, label);
         const box = await view.boundingBox();
         assert.ok(box.x >= 0 && box.x + box.width <= width + 1, label + ' remains inside the viewport');
@@ -119,41 +103,15 @@ let server, browser;
           return el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
         }), true, label + ' remains visible and reachable');
         assert.equal(await host.locator('textarea').inputValue(), source, label + ' preserves Markdown source');
-        if (proposal) {
-          await assertPlannerFields(proposal);
-          await view.evaluate(el => el.scrollTop = el.scrollHeight);
-          await page.screenshot({path: path.join(temporary, label + '-nested.png')});
-        }
       }
     }
     await page.setViewportSize({width: 1280, height: 850});
     await mode(host, 'edit');
     assert.equal(await host.locator('textarea').inputValue(), source, surface + ' edit retains original Markdown');
-    if (proposal) await assertPlannerFields(proposal);
     await mode(host, 'view');
   };
   await page.goto(origin);
-  // Start with the affected proposal flow, including a real autosave/reopen.
-  if (!await page.locator('#right-panel').isVisible()) await page.locator('#toggle-execution').click();
-  await page.locator('#plan-tab').click();
-  // The empty proposal tray hides its actions; seed through the real handler.
-  await page.locator('[data-plan=add-draft]').evaluate(button => button.click());
-  const proposal = page.locator('.plan-draft-dialog[open]'), proposalHost = proposal.locator('[data-description]');
-  await proposal.locator('[name=title]').fill('Task-list proposal');
-  await proposal.locator('[name=description]').fill(source);
-  await mode(proposalHost, 'view');
-  await matrix(proposalHost, 'proposal', proposal);
-  await page.evaluate(() => window.Planner.flush());
-  const planningURL = origin + '/projects/' + record.project + '/planning';
-  assert.equal((await (await page.request.get(planningURL)).json()).chat.state.drafts[0].description, source);
-  await proposal.getByRole('button', {name: 'Done', exact: true}).click();
-  await page.locator('[data-plan=edit-draft]').click();
-  await assertLayout(proposalHost.locator('.markdown-body'), 'Reopened proposal');
-  assert.equal(await proposal.locator('[name=description]').inputValue(), source);
-  await proposal.getByRole('button', {name: 'Done', exact: true}).click();
-  // Other production authoring surfaces share exactly the same marker rule.
-  // Leave the phone planning overlay before inspecting the queue's creation form.
-  await page.locator('#execution-tab').click();
+  // Every production authoring surface shares exactly the same marker rule.
   await page.locator(`#task-${record.id} .task-title`).click();
   const dialog = page.locator('#record-dialog'), host = dialog.locator('[data-description]');
   await matrix(host, 'record');
@@ -175,7 +133,7 @@ let server, browser;
   await matrix(host, 'group');
   assert.equal(cli('group', 'show', String(group.id)).context, source);
   assert.deepEqual(errors, []);
-  console.log(`PASS task-list layout (chromium): tight, loose and nested lists; four surfaces × five themes × three widths; planner fields and source round trips`);
+  console.log(`PASS task-list layout (chromium): tight, loose and nested lists; three surfaces × five themes × three widths; source round trips`);
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => {
   if (browser) await browser.close();
   if (server?.exitCode === null) { const stopped = new Promise(resolve => server.once('exit', resolve)); server.kill('SIGINT'); await stopped; }

@@ -1,8 +1,8 @@
 // Keep native details and their forms in place, but position menu surfaces in
 // viewport coordinates so the queue/sidebar scrollports cannot clip controls.
 export function positionMenus() {
-  document.querySelectorAll(".switcher[open],.row-menu[open],.assignment-popover[open]").forEach(menu => {
-    const panel = menu.querySelector(":scope > .switcher-menu,:scope > .row-popover,:scope > .assignment-form,:scope > .recipient-form");
+  document.querySelectorAll(".switcher[open],.row-menu[open]").forEach(menu => {
+    const panel = menu.querySelector(":scope > .switcher-menu,:scope > .row-popover");
     if (!panel) return;
     const anchor = menu.querySelector("summary").getBoundingClientRect();
     const viewport = window.visualViewport;
@@ -23,11 +23,11 @@ export function positionMenus() {
   });
 }
 document.addEventListener("toggle", event => {
-  if (event.target.matches(".switcher,.row-menu,.assignment-popover")) positionMenus();
+  if (event.target.matches(".switcher,.row-menu")) positionMenus();
 }, true);
 window.addEventListener("resize", positionMenus);
 window.visualViewport?.addEventListener("resize", positionMenus);
 window.visualViewport?.addEventListener("scroll", positionMenus);
 document.addEventListener("scroll", event => {
-  if (!event.target.closest?.(".switcher-menu,.row-popover,.assignment-form,.recipient-form")) positionMenus();
+  if (!event.target.closest?.(".switcher-menu,.row-popover")) positionMenus();
 }, true);

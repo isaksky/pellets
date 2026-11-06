@@ -52,11 +52,8 @@ const source = '# Shared plan\n\nContext for **every member**.\n\n```mermaid\ngr
   const groupLink=name=>page.locator('.group-card').getByRole('link',{name,exact:true});
   const save=async()=>{ await dialog.getByRole('button',{name:'Save context',exact:true}).click(); await until(async()=>!(await dialog.locator('.is-dirty').count()),'Save remained dirty'); };
   await page.goto(origin);
-  if (!await page.locator('#right-panel').isVisible()) await page.locator('#toggle-execution').click();
-  await page.locator("#plan-tab").click();
   await page.locator(`#task-${member.id} .group-name`).click();
   await dialog.locator('.group-members').waitFor();
-  assert.equal(await page.locator('#plan-tab').getAttribute('aria-selected'),'true','Group navigation retains selected panel');
   assert.match(await dialog.innerText(), /Group member/);
   assert.equal(await field.isVisible(),true,'Shared context opens ready to edit');
   assert.equal(await field.inputValue(),'');
@@ -192,12 +189,6 @@ const source = '# Shared plan\n\nContext for **every member**.\n\n```mermaid\ngr
   await field.fill(large); await preview(); assert.equal((await view.innerText()).length,large.length);
   await save(); assert.equal(cli('group','show',String(existing.id)).context,large);
   await close();
-  await page.locator('.workspace-link').first().click();
-  await page.locator('#assignment-popover > summary').click();
-  await page.getByLabel('Another group', {exact:true}).fill('Existing');
-  await page.getByRole('button', {name:'Save assignments',exact:true}).click();
-  await page.locator('#workspace-groups [data-edit-assignment]').first().click();
-  assert.equal(await page.locator('#assignment-popover').evaluate(el=>el.open),true,'Routing chips still edit assignments');
   assert.deepEqual(errors,[]); assert.deepEqual(external,[]);
   console.log('PASS groups browser chromium: ' + temporary);
 })().catch(e=>{console.error(e);console.error('Artifacts: '+temporary);process.exitCode=1;}).finally(async()=>{

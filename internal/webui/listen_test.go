@@ -109,10 +109,6 @@ func TestRunnerListenFailureDoesNotInitializeApplication(t *testing.T) {
 			t.Fatal("monitor opened before listener succeeded")
 			return nil, nil
 		},
-		OpenSupervisor: func(context.Context) *app.ExecutionSupervisor {
-			t.Fatal("supervisor opened before listener succeeded")
-			return nil
-		},
 		Listen: func(string, string) (net.Listener, error) { return nil, syscall.EACCES },
 	}
 	err := runner.Run(context.Background(), Options{Port: 7419, RetryPort: true})

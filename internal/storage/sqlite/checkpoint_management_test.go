@@ -2,7 +2,6 @@ package sqlite
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"reflect"
 	"sync"
@@ -92,8 +91,13 @@ func TestCheckpointScopeEditsCheckEveryVersionAndPreserveOverlappingScope(t *tes
 		t.Fatalf("stale checkpoint accepted: %v", err)
 	}
 	other, _ := repo.ReadPellet(ctx, f.main, overlap.Reference)
-	if other.Checkpoint.Targets[0].Number != a.Reference.Number || other.Checkpoint.Targets[1].Number != b.Reference.Number || other.Checkpoint.Targets[1].Title != "b" {
+	if other.Checkpoint.Targets[0].Number != a.Reference.Number || other.Checkpoint.Targets[1].Number != b.Reference.Number || other.ImplementationRevision != overlap.ImplementationRevision {
 		t.Fatal("editing one checkpoint changed an overlapping scope")
+	}
+	// The overlapping checkpoint keeps its own selected snapshot.
+	var snapshot string
+	if err := repo.db.QueryRow(`SELECT title FROM review_checkpoint_targets WHERE checkpoint_number=? AND target_number=?`, overlap.Reference.Number, b.Reference.Number).Scan(&snapshot); err != nil || snapshot != "b" {
+		t.Fatalf("overlapping snapshot rewritten: %q %v", snapshot, err)
 	}
 	reader, err := OpenWebReader(ctx, f.path)
 	if err != nil {
@@ -111,57 +115,29 @@ func TestCheckpointScopeEditsCheckEveryVersionAndPreserveOverlappingScope(t *tes
 	assertPelletErrorCode(t, err, "reference_project_mismatch")
 }
 
-func TestCheckpointScopeEditRetainsCapturedExecutionAndRejectsRetargetedResume(t *testing.T) {
+func TestCheckpointScopeEditRequiresReleaseOfClaimedReview(t *testing.T) {
 	ctx := context.Background()
 	f := newPelletRepositoryFixture(t)
 	repo := f.open(t)
 	defer repo.Close()
 	writer := &WebWriter{db: repo.db}
-	db, err := OpenProjectDatabase(ctx, f.path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	a := addOrdinary(t, repo, f.main, "implemented a")
-	completeReviewTarget(t, repo, db, f.main, a)
-	b := addOrdinary(t, repo, f.main, "implemented b")
-	completeReviewTarget(t, repo, db, f.main, b)
-	a, _ = repo.ReadPellet(ctx, f.main, a.Reference)
-	b, _ = repo.ReadPellet(ctx, f.main, b.Reference)
+	a := completeReviewTarget(t, repo, f.main, addOrdinary(t, repo, f.main, "implemented a"))
+	b := completeReviewTarget(t, repo, f.main, addOrdinary(t, repo, f.main, "implemented b"))
 	cp := addReview(t, repo, f.main, a)
 	cp = transitionReviewTest(t, repo, f.main, cp, storage.PelletStart)
-	capture := runCapture(f.main.Project.ID, f.main.Workspace.ID, cp.Reference.Number)
-	capture.Mode = "review_checkpoint"
-	run, err := db.CreateExecutionRun(ctx, capture)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = writer.UpdateWebCheckpointScope(ctx, f.main.Project, cp.Reference, storage.PelletVersion(cp), checkpointTargets(b))
+	_, err := writer.UpdateWebCheckpointScope(ctx, f.main.Project, cp.Reference, storage.PelletVersion(cp), checkpointTargets(b))
 	assertPelletErrorCode(t, err, "checkpoint_not_editable")
 	_, err = writer.RemoveWebCheckpoint(ctx, f.main.Project, cp.Reference, storage.PelletVersion(cp))
 	assertPelletErrorCode(t, err, "checkpoint_not_editable")
-	run, err = db.InterruptExecutionRun(ctx, run.ID, run.Revision, "unknown")
-	if err != nil {
-		t.Fatal(err)
-	}
-	encodedBefore, _ := json.Marshal(run)
 	cp = transitionReviewTest(t, repo, f.main, cp, storage.PelletRelease)
+	revision := cp.ImplementationRevision
 	cp, err = writer.UpdateWebCheckpointScope(ctx, f.main.Project, cp.Reference, storage.PelletVersion(cp), checkpointTargets(b))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cp.Checkpoint.Ready || cp.Checkpoint.Targets[0].Number != b.Reference.Number {
-		t.Fatalf("new generation did not capture current evidence: %+v", cp.Checkpoint)
+	if !cp.Checkpoint.Ready || len(cp.Checkpoint.Targets) != 1 || cp.Checkpoint.Targets[0].Number != b.Reference.Number || cp.ImplementationRevision != revision+1 {
+		t.Fatalf("new generation did not capture the selected scope: %+v", cp)
 	}
-	captured, err := db.ReadExecutionRun(ctx, run.ID)
-	encodedAfter, _ := json.Marshal(captured)
-	if err != nil || string(encodedBefore) != string(encodedAfter) {
-		t.Fatal("scope edit mutated a captured execution attempt")
-	}
-	transitionReviewTest(t, repo, f.main, cp, storage.PelletStart)
-	capture.ResumeFrom = &run.ID
-	_, err = db.CreateExecutionRun(ctx, capture)
-	assertPelletErrorCode(t, err, "execution_run_conflict")
 }
 
 func TestCheckpointRemoveRestorePreservesPositionWithoutReviewCompletion(t *testing.T) {
@@ -213,7 +189,6 @@ func TestCheckpointRemoveRestorePreservesPositionWithoutReviewCompletion(t *test
 	if current.Checkpoint.Removed {
 		t.Fatal("CLI reopen left the checkpoint hidden")
 	}
-	assertQueryInt(t, repo.db, `SELECT count(*) FROM execution_runs`, 0)
 }
 
 func TestCheckpointConcurrentRemovalHasOneWinnerAndConflictingUndo(t *testing.T) {
@@ -268,18 +243,16 @@ func TestCheckpointConcurrentRemovalHasOneWinnerAndConflictingUndo(t *testing.T)
 
 func TestCheckpointCompletedReviewHistorySurvivesReopenAndScopeEdit(t *testing.T) {
 	ctx := context.Background()
-	f, repo, db, run := triageFixture(t, nil)
-	if _, err := db.CompleteReviewCheckpoint(ctx, run.ID, run.Revision); err != nil {
-		t.Fatal(err)
-	}
-	ref := domain.PelletReference{ProjectCode: f.main.Project.Code, Number: run.PelletNumber}
-	cp, err := repo.ReadPellet(ctx, f.main, ref)
-	if err != nil {
-		t.Fatal(err)
-	}
+	f := newPelletRepositoryFixture(t)
+	repo := f.open(t)
+	defer repo.Close()
+	a := completeReviewTarget(t, repo, f.main, addOrdinary(t, repo, f.main, "reviewed target"))
+	cp := addReview(t, repo, f.main, a)
+	cp = completeReviewTarget(t, repo, f.main, cp)
+	reviewed := cp.Checkpoint
 	cp = transitionReviewTest(t, repo, f.main, cp, storage.PelletReopen)
 	b := addOrdinary(t, repo, f.main, "new target")
-	if _, err := (&WebWriter{db: repo.db}).UpdateWebCheckpointScope(ctx, f.main.Project, ref, storage.PelletVersion(cp), checkpointTargets(b)); err != nil {
+	if _, err := (&WebWriter{db: repo.db}).UpdateWebCheckpointScope(ctx, f.main.Project, cp.Reference, storage.PelletVersion(cp), checkpointTargets(b)); err != nil {
 		t.Fatal(err)
 	}
 	reader, err := OpenWebReader(ctx, f.path)
@@ -287,15 +260,11 @@ func TestCheckpointCompletedReviewHistorySurvivesReopenAndScopeEdit(t *testing.T
 		t.Fatal(err)
 	}
 	defer reader.Close()
-	history, err := reader.ReadWebCheckpointHistory(ctx, f.main.Project, ref)
-	if err != nil || len(history) != 2 {
-		t.Fatalf("reopened completed review missing from history: %+v %v", history, err)
+	history, err := reader.ReadWebCheckpointHistory(ctx, f.main.Project, cp.Reference)
+	if err != nil || len(history) != 1 {
+		t.Fatalf("reopened review scope missing from history: %+v %v", history, err)
 	}
-	outcome, err := reader.ReadCheckpointOutcome(ctx, run.ProjectID, run.PelletNumber, run.ImplementationRevision)
-	if err != nil || !outcome.ReviewCompleted || outcome.Status != "clean" {
-		t.Fatalf("completed review history changed: %+v %v", outcome, err)
-	}
-	if history[1].ImplementationRevision != run.ImplementationRevision || !storage.SameReviewScope(history[1].Scope, run.CheckpointScope) {
-		t.Fatal("completed review scope receipt changed")
+	if history[0].ImplementationRevision != cp.ImplementationRevision || len(history[0].Scope.Targets) != 1 || history[0].Scope.Targets[0].Number != reviewed.Targets[0].Number {
+		t.Fatalf("superseded scope changed: %+v", history[0])
 	}
 }

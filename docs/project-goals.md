@@ -29,7 +29,7 @@ The operating assumption is **at most one active worker in one Git worktree**. A
 9. Use one local database for one repository with several worktrees or for several unrelated sibling repositories.
 10. Let a human inspect and safely edit that same authoritative database through an optional foreground, loopback-only server.
 11. Install a narrow, portable Pellets agent skill at repository or personal scope so Codex and Claude can follow the current `pl` contract before first-use bootstrap.
-12. Optionally let that foreground server supervise Codex work in a selected existing worktree, preserving concise durable run state and explicit review checkpoints without turning Pellets into a general orchestrator.
+12. Queue explicit review checkpoints that an agent claims once their selected pellets are closed, without turning Pellets into a general orchestrator.
 
 ## Goals
 
@@ -40,13 +40,12 @@ The operating assumption is **at most one active worker in one Git worktree**. A
 - Make `pl start-next` atomically resume or claim eligible work so concurrent worktrees cannot both act on one read-only selection.
 - Preserve closed pellets by default and make destructive cleanup explicit.
 - Support exact filtering by project, optional external ID, and optional group.
-- Keep groups stable across renames, with optional shared context delivered automatically by pellet detail/selection commands and captured for execution and review.
-- Let humans route foreground web execution by workspace group assignments while retaining the shared project queue and unchanged CLI exact-group selection.
+- Keep groups stable across renames, with optional shared context delivered automatically by pellet detail/selection commands.
 - Bind each logical repository to one database through Git’s common directory, using ancestor and linked-worktree discovery before first binding.
 - Let an ordinary current-project command automatically create/register local Pellets metadata on first use, without a prerequisite project-initialization command or interactive code prompt.
 - Support one database containing several logical Git projects and several worktree workspaces per project, with short project codes and project-local pellet numbers.
 - Let a logical project rename its public code without changing its stable project identity or invalidating references that use former codes.
-- Remain local and usable without Codex, an account, a hosted server, daemon, or external network connection. The optional `pl server` process is a foreground loopback tool, not a runtime dependency.
+- Remain local and usable without an agent runtime, an account, a hosted server, daemon, or external network connection. The optional `pl server` process is a foreground loopback tool, not a runtime dependency.
 - Provide keyword search over pellets and memories through SQLite FTS5.
 - Produce self-contained macOS and Windows executables.
 - Install an instruction-only `pellets` Agent Skill for Codex, Claude, or both without opening a database, changing Git state, or requiring a network connection.
@@ -59,10 +58,10 @@ The operating assumption is **at most one active worker in one Git worktree**. A
 - More than one in-progress pellet per workspace. Different workspaces of one project may progress different pellets.
 - Cloud synchronization, automatic Git synchronization, or committing the database to Git.
 - A hosted or remotely reachable server, daemon, account system, or network API. `pl server` is intentionally loopback-only and foreground-bound.
-- A separate persistent worker, automatic worktree creation, automatic restart, or automatic resume of Codex work. The foreground server owns only the execution it starts.
-- A general dependency graph, plugin framework, full Git UI, push/PR workflow, or Claude execution integration.
+- Running agents from Pellets: no in-server execution, persistent worker, automatic worktree creation, or planning chat ([ADR 0006](decisions/0006-remove-server-execution.md)).
+- A general dependency graph, plugin framework, full Git UI, or push/PR workflow.
 - Tags, separate task notes, or an automatic task event/history log.
-- Multiple groups per pellet, group hierarchy, or group-specific workflows. Persistent groups supply shared context; workspace assignments remain an explicit foreground scheduling preference over exact group names.
+- Multiple groups per pellet, group hierarchy, or group-specific workflows. Persistent groups supply shared context only.
 - Custom workflows or custom statuses in the first release.
 - Semantic/vector retrieval, embedding models, or embedding providers.
 - Plugins or a general extension framework.
@@ -90,7 +89,7 @@ An `in_progress` pellet names exactly one registered workspace from its project.
 
 ### Local means local
 
-The database is never committed to Git. `pl` does not send task or memory contents over an external network. The server serves only the local browser over `127.0.0.1`, stops with its foreground process, and performs no network fetch during ordinary inspection. Explicit Codex execution may fetch a pinned, checksum-verified official runtime package before claiming work. Optional Codex supervision reuses the OS user's Codex credentials, configuration, instructions, and tools; it does not create a second integration or change ordinary CLI requirements. Pellets performs no telemetry.
+The database is never committed to Git. `pl` does not send task or memory contents over an external network. The server serves only the local browser over `127.0.0.1`, stops with its foreground process, and performs no network fetch. Pellets performs no telemetry.
 
 The optional skill installer uses one embedded instruction template and local filesystem operations. Repository-scoped skills are ordinary files the user may choose to commit; `pl` never stages or commits them. Personal-scoped skills stay under the platform-resolved home directory. Installation does not inspect or open `.pellets` data.
 
@@ -133,8 +132,7 @@ The first release is successful when all of the following are true:
 - Concurrent CLI processes cannot allocate duplicate pellet numbers, assign one pellet twice, or violate the one-in-progress-per-workspace invariant.
 - Agent-created memories can be searched, reviewed, and marked human-approved without being attached to task rows.
 - A human can inspect every project, workspace, pellet state, and memory in the resolved database and perform routine non-destructive edits through `pl server` without weakening queue, ownership, FTS, or concurrency invariants.
-- Optional Codex runs have compact durable records and at most one active run per worktree. They stop with the foreground server, never resume automatically after restart, and expose questions, steering, stopping, and explicit resumption rather than hidden background control.
-- Ordinary work remains test → commit → close. A review checkpoint has explicit scope, uses a separate Codex review context, and deduplicates any focused follow-up pellets; it does not introduce a dependency graph or a general event log.
+- A review checkpoint has explicit scope, becomes ready only when every selected pellet is closed, and is claimed like any pellet; the reviewing agent adds focused follow-up pellets. It does not introduce a dependency graph or a general event log.
 - Core workflows pass automated tests on macOS and Windows.
 - Codex and Claude can discover logically identical repository- or personal-scoped `pellets` skills, and repeated installation is safe and idempotent.
 - No documented or implemented Pellets operation requires dependency concepts, vector search, a daemon, or an external network connection; the server never performs Git commits automatically.
@@ -164,53 +162,15 @@ These do not block the initial design:
 - Is a database backup/export command needed after the first release, despite there being no synchronization feature?
 - What database-size and response-time thresholds should become release gates after realistic agent workloads are measured?
 
-## Workspace routing in the web workbench
+## Workspaces in the web workbench
 
 Queue and Memories remain shared project views. Selecting a registered workspace
-shows its assigned work and its existing owned pellet. The execution target is
-that explicit workspace; search, status, group-chip, and external-ID browsing
-filters do not choose execution work.
+narrows the queue to the pellets that workspace has claimed. The left sidebar
+lists the main workspace, the selected workspace, and any workspace holding an
+in-progress pellet. Browsing filters never claim or release work.
 
-A workspace may accept explicit groups or **All other groups**, with an
-independent option for ungrouped work. All other groups excludes exact group
-values explicitly assigned to other workspaces in the same project. Explicit
-assignments may overlap. Disabling **Use group assignments** makes each
-workspace eligible for the whole queue and retains its saved assignments.
-Existing and newly registered workspaces default to All other groups plus
-ungrouped work, preserving their earlier whole-queue eligibility until a human
-configures routing. Production does not infer prototype roles from directory
-names or assign invented groups to a workspace.
-
-Assignment changes affect the next web-scheduled claim, including a waiting
-Watch or a subsequent Drain pickup. They never transfer or release owned work,
-stop a process, or replace an exact Resume target. A resumed attempt retains its
-captured routing policy and exact filters. After that pellet completes, a
-resumed multi-pellet schedule reads the current project assignments for its next
-claim. This policy is part of saved schedule intent: an older schedule captured
-without workspace routing continues to use its original exact-filter contract.
-Restart recreates no schedule and resumes no execution automatically.
-
-Review checkpoints belong to a workspace view when an explicitly scoped target's current group matches that workspace; a missing target retains its saved group
-for diagnosis. Scheduling uses captured target groups and requires fresh evidence
-for the entire explicit scope, so metadata drift cannot silently retarget a ready
-review. Queue position and visual adjacency never define review membership.
-The queue defaults to active work; All states and individual lifecycle filters
-remain available. Removed checkpoints are discoverable under Maybe later for
-explicit restoration.
-
-## Planning in the workbench
-
-Plan and Execution share the right sidebar as independently retained tabs.
-Planning helps a user discuss scope, review editable draft pellets, and explicitly
-create selected work. Conversations stay bound to their original project across
-navigation. Draft rows support refinement, split/combine, selection, and group
-editing, with real routing hints and canonical created references.
-
-The production planner uses the installed Codex runtime with real model choices;
-it does not simulate responses. Planning can inspect the repository through shell
-execution in a workspace-write sandbox with Codex automatic approval review. The
-planner is instructed not to implement changes or mutate the queue; this is not a
-read-only filesystem guarantee. The explicit Create action inserts selected drafts
-as ordinary open pellets in the authoritative database. It does not claim them, start a run, approve memory,
-or manufacture checkpoint evidence. Chat persistence and conflict handling retain
-unfinished input while execution and navigation continue independently.
+Review checkpoints appear in a workspace view when the workspace owns the
+checkpoint or one of its visible targets. Queue position and visual adjacency
+never define review membership. The queue defaults to active work; All states
+and individual lifecycle filters remain available. Removed checkpoints are
+discoverable under Maybe later for explicit restoration.

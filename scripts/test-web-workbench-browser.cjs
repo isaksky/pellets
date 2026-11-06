@@ -1,5 +1,5 @@
-// Workbench v2 integration against an embedded production build and deterministic
-// Codex protocol peer. Repositories and database are disposable; no network AI.
+// Workbench v2 integration against an embedded production build. Repositories
+// and database are disposable.
 // NODE_PATH=/path/to/node_modules PLAYWRIGHT_CHANNEL=chrome node scripts/test-web-workbench-browser.cjs
 // Set PELLETS_WORKBENCH_BROWSER_CASE=dialogs to run only the modal regressions.
 // Set PELLETS_WORKBENCH_BROWSER_CASE=filters to run only the filter regressions.
@@ -14,14 +14,8 @@ const repository = path.resolve(__dirname, ".."),
   temporary = fs.mkdtempSync(
     path.join(os.tmpdir(), "pellets-workbench-browser-"),
   );
-const binary = path.join(temporary, "pl"),
-  peer = path.join(temporary, "codex");
-const env = {
-  ...process.env,
-  PATH: temporary + path.delimiter + process.env.PATH,
-  PELLETS_CODEX_EXECUTABLE: peer,
-  PELLETS_SUPERVISOR_PEER: "1",
-};
+const binary = path.join(temporary, "pl");
+const env = { ...process.env };
 let server, browser, origin;
 const repo = path.join(temporary, "wb");
 fs.mkdirSync(repo);
@@ -137,9 +131,9 @@ async function checkFilters(page, project, changedPellet) {
   await panel.waitFor({state: "hidden"});
   for (const width of [1280, 390]) {
     await page.setViewportSize({width, height: 600});
-    for (const execution of [true, false]) {
-      const toggle = page.locator("#toggle-execution");
-      if ((await toggle.getAttribute("aria-expanded") === "true") !== execution) await toggle.click();
+    for (const navigation of [true, false]) {
+      const toggle = page.locator("#toggle-navigation");
+      if ((await toggle.getAttribute("aria-expanded") === "true") !== navigation) await toggle.click();
       const closed = await filterGeometry(page);
       assert.match(await trigger.innerText(), /Filters/);
       await trigger.click();
@@ -155,11 +149,7 @@ async function checkFilters(page, project, changedPellet) {
           [box.left + 10, box.bottom - 10], [box.right - 10, box.bottom - 10],
           [box.left + box.width / 2, box.top + box.height / 2],
         ].every(([x,y]) => node.contains(document.elementFromPoint(x,y)));
-      }), true, "Execution or queue clipping intercepts the visible filter panel");
-      if (width === 390 && execution) {
-        const executionBox = await page.locator("#execution").boundingBox();
-        assert.ok(bounds.y + bounds.height > executionBox.y, "Narrow case must exercise overlap with execution");
-      }
+      }), true, "Navigation or queue clipping intercepts the visible filter panel");
       const statusID = await page.locator('.filters select[name="status"]').getAttribute("id");
       const statusTrigger = page.locator("#" + statusID + "-trigger");
       await statusTrigger.click();
@@ -196,7 +186,7 @@ async function checkFilters(page, project, changedPellet) {
     }
   }
   await page.setViewportSize({width: 1280, height: 800});
-  if (await page.locator("#toggle-execution").getAttribute("aria-expanded") === "false") await page.locator("#toggle-execution").click();
+  if (await page.locator("#toggle-navigation").getAttribute("aria-expanded") === "false") await page.locator("#toggle-navigation").click();
   await trigger.click();
   const exact = page.locator('.filters input[name="external_id"]');
   await exact.fill("Unfinished exact filter");
@@ -209,40 +199,32 @@ async function checkFilters(page, project, changedPellet) {
   assert.equal(await exact.inputValue(), "Unfinished exact filter");
   assert.equal(await exact.evaluate(node => node.selectionStart), caret);
   assert.equal(await exact.evaluate(node => node === document.activeElement), true, "Live invalidation lost filter input focus");
-  // Workspace browsing uses its associated execution panel. Shared Queue keeps
-  // its explicit execution selection; clearing filters must preserve both routes.
+  // Clearing filters keeps the workspace view and sort, in a workspace and in
+  // the shared Queue.
   const groupValue = await page.locator('.filters select[name="group"]').evaluate(select => Array.from(select.options).find(option => option.label === "web-ui").value);
-  for (const context of [{workspace: "2", execution: "2"}, {execution: "1"}]) {
+  for (const context of [{workspace: "2"}, {}]) {
     const retained = {...context, sort: "title", direction: "desc"};
     const filteredContext = new URLSearchParams({...retained, q: "unmatched", status: "closed", group: groupValue});
     const filteredPage = await page.goto(origin + "/projects/" + project + "/tasks?" + filteredContext);
     assert.equal(filteredPage.status(), 200, "Workspace filter context must be a valid production route");
-    const executionMode = page.locator('#execution select[name="mode"]');
-    const executionModeID = await executionMode.getAttribute("id");
-    await page.locator("#" + executionModeID + "-trigger").click();
-    await page.locator('.select-popover [role=option][data-value="drain"]').click();
-    assert.equal(await executionMode.inputValue(), "drain");
     await trigger.click();
     const clear = panel.getByRole("link", {name: "Clear filters", exact: true});
     const clearURL = new URL(await clear.getAttribute("href"), origin);
     for (const [key,value] of Object.entries(retained)) assert.equal(clearURL.searchParams.get(key), value, "Clear filters loses " + key);
-    for (const key of ["q","status","group","external_id"]) assert.equal(clearURL.searchParams.has(key), false);
+    for (const key of ["q","status","group","external_id","execution"]) assert.equal(clearURL.searchParams.has(key), false);
     assert.equal(clearURL.searchParams.get("workspace"), context.workspace || null);
     await clear.click();
     await until(() => !new URL(page.url()).searchParams.has("q"), "Clear filters did not navigate to the preserved context");
     assert.equal(new URL(page.url()).searchParams.get("workspace"), context.workspace || null);
     if (context.workspace) assert.equal(await page.locator('.filters input[name="workspace"]').inputValue(), context.workspace);
     else assert.equal(await page.locator('.filters input[name="workspace"]').count(), 0);
-    assert.equal(await page.locator('.filters input[name="execution"]').inputValue(), context.execution);
-    assert.equal(await page.locator("#execution .run-workspace").getAttribute("data-workspace-id"), context.execution);
-    assert.equal(await executionMode.inputValue(), "drain", "Clear filters erased unfinished execution selection");
     assert.equal(await page.locator('.filters select[name="sort"]').inputValue(), "title");
     assert.equal(await page.locator('.filters select[name="direction"]').inputValue(), "desc");
     assert.equal(await page.locator('.filters select[name="status"]').inputValue(), "active");
   }
   await page.goto(origin);
   await page.locator(".task-title").first().waitFor();
-  console.log("PASS stable top-layer Filters, nested Escape, immediate selection, outside dismissal, live input focus and preserved workspace/execution on Clear");
+  console.log("PASS stable top-layer Filters, nested Escape, immediate selection, outside dismissal, live input focus and preserved workspace and sort on Clear");
 }
 async function checkDialogFooter(page, saveLabel) {
   const footer = page.locator("[data-inspector] .dialog-footer");
@@ -308,9 +290,6 @@ async function stop() {
 }
 (async () => {
   execFileSync("go", ["build", "-o", binary, "./cmd/pl"], { cwd: repository });
-  execFileSync("go", ["test", "-c", "-o", peer, "./internal/app"], {
-    cwd: repository,
-  });
   git("init", "-q");
   git("config", "user.name", "Test");
   git("config", "user.email", "test@example.invalid");
@@ -355,8 +334,6 @@ async function stop() {
   const wt = path.join(temporary, "interface");
   git("worktree", "add", "-qb", "interface", wt);
   execFileSync(binary, ["project", "show"], { cwd: wt, env });
-  cli("skill", "install", "--scope", "repo", "--agent", "codex", "--yes");
-  fs.writeFileSync(path.join(repo, "fake-mode"), "schedule_activity_gate");
   await start();
   const engine = chromium;
   browser = await engine.launch({
@@ -570,10 +547,9 @@ async function stop() {
   for (const width of [1280, 980, 760, 600, 390]) {
     await page.setViewportSize({ width, height: 844 });
     for (const nav of [true, false])
-      for (const execution of [true, false]) {
+      {
         for (const [key, want] of [
           ["navigation", nav],
-          ["execution", execution],
         ]) {
           const toggle = page.locator("#toggle-" + key);
           if (
@@ -603,49 +579,37 @@ async function stop() {
         }
 
         await page.screenshot({
-          path: path.join(temporary, `layout-${width}-${nav}-${execution}.png`),
+          path: path.join(temporary, `layout-${width}-${nav}.png`),
         });
       }
   }
   await page.setViewportSize({ width: 1280, height: 800 });
-  for (const key of ["navigation", "execution"])
+  for (const key of ["navigation"])
     if (
       (await page.locator("#toggle-" + key).getAttribute("aria-expanded")) ===
       "false"
     )
       await page.locator("#toggle-" + key).click();
-  // Workspace assignments are persistent and view search cannot change selection.
-  await page.locator("[aria-label=Workspaces] .workspace-link").nth(1).click();
-  await page.locator("#assignment-popover summary").click();
-  await page
-    .locator(".assignment-form select[name=mode]")
-    .selectOption("explicit", { force: true });
-  await page
-    .locator(".assignment-form input[name=groups]")
-    .filter({ visible: true })
-    .evaluateAll((xs) => xs.map((x) => x.value));
-  const groupInput = page
-    .locator(".assignment-form label")
-    .filter({ hasText: "web-ui" })
-    .locator("input[type=checkbox]");
-  await groupInput.check();
-  await page
-    .locator(".assignment-form input[name=include_ungrouped]")
-    .uncheck();
-  await page
-    .getByRole("button", { name: "Save assignments", exact: true })
-    .click();
+  // Selecting a workspace narrows the queue to the pellets it has claimed.
+  execFileSync(binary, ["--json", "start", d.id], { cwd: wt, env });
+  await page.evaluate(() => document.dispatchEvent(new CustomEvent("pellets-refresh")));
+  const interfaceLink = page.locator("[aria-label=Workspaces] .workspace-link").filter({ hasText: "interface" });
+  await interfaceLink.waitFor();
+  assert.match(await interfaceLink.getAttribute("aria-label"), new RegExp("Working on " + d.id));
+  await interfaceLink.click();
   await until(
     () =>
       page
         .locator(".task-row")
         .count()
-        .then((n) => n === 2),
-    "assigned queue",
+        .then((n) => n === 1),
+    "workspace queue shows only claimed work",
   );
   assert.match(page.url(), /workspace=2/);
+  assert.equal(await page.locator("#task-" + d.id).count(), 1);
   await page.reload();
-  assert.equal(await page.locator(".task-row").count(), 2);
+  assert.equal(await page.locator(".task-row").count(), 1);
+  execFileSync(binary, ["--json", "release", d.id], { cwd: wt, env });
   await page.locator(".area-tabs a").first().click();
   await until(
     () =>
@@ -704,7 +668,7 @@ async function stop() {
   assert.equal((await removedReceipt).status(), 200);
   await page.locator("[data-inspector] [data-checkpoint-restore]").waitFor({state: "attached"});
   assert.equal(cli("show", inserted).status, "maybe_later");
-  assert.match(await page.locator(".checkpoint-management").innerText(), /No review was completed/);
+  assert.match(await page.locator(".checkpoint-management").innerText(), /Restore it to review the selected pellets/);
   await moreActions(page);
   const restoredReceipt = page.waitForResponse(r => r.request().method() === "POST" && new URL(r.url()).pathname.endsWith("/restore"));
   await recordMenu.getByRole("button", {name: "Undo removal · Restore checkpoint", exact: true}).click();
@@ -717,231 +681,13 @@ async function stop() {
   await page.locator(".memory-card>a").click();
   await page.getByText("Human approved", { exact: true }).waitFor();
   await closeDialog(page);
-  // Actual deterministic notifications: highlighted source/diff, stream keeps
-  // steering text/caret, disclosure and older-scroll position during queue patches.
-  await page.locator("[aria-label=Workspaces] .workspace-link").first().click();
-  // The filter scenarios persist Drain. These execution cases intentionally
-  // run one pellet so completion cannot claim the next scenario's work.
-  await page.getByRole("combobox", {name: "Execution intention"}).click();
-  await page.getByRole("option", {name: /^One pellet/}).click();
-  await page.getByRole("button", { name: "▷ Start next", exact: true }).click();
-  await until(
-    () =>
-      page
-        .locator(".activity-event")
-        .count()
-        .then((n) => n >= 5),
-    "reported activity",
-  );
-  await page.locator(".run-follow-up textarea").waitFor();
-  const steer = page.locator(".run-follow-up textarea");
-  await steer.fill("Keep this unfinished instruction");
-  await steer.press("ArrowLeft");
-  const caret = await steer.evaluate((x) => x.selectionStart);
-  await page.locator(".activity-event").first().locator("summary").click();
-  await steer.focus();
-  const firstEvent = await page
-    .locator(".activity-event")
-    .first()
-    .getAttribute("id");
-  cli("add", "Incremental update during execution");
-  await until(
-    () =>
-      page
-        .locator(".task-title")
-        .filter({ hasText: "Incremental update" })
-        .count()
-        .then((n) => n === 1),
-    "activity queue refresh",
-  );
-  assert.equal(await steer.inputValue(), "Keep this unfinished instruction");
-  assert.equal(await steer.evaluate((x) => x.selectionStart), caret);
-  assert.equal(
-    await page.locator("#" + firstEvent).evaluate((x) => x.open),
-    true,
-  );
-  assert.equal(await steer.evaluate((x) => x === document.activeElement), true);
-  await page.locator("#theme-select").selectOption("dark", { force: true });
-  assert.equal(await steer.inputValue(), "Keep this unfinished instruction");
-  await page.locator("#toggle-execution").click();
-  await page.locator("#toggle-execution").click();
-  assert.equal(await steer.inputValue(), "Keep this unfinished instruction");
-  const snapshot = await (
-    await page.request.get(
-      origin +
-        (await page
-          .locator(".activity-panel")
-          .getAttribute("data-activity-url")),
-    )
-  ).json();
-  assert.ok(snapshot.items.some((x) => x.kind === "file_change"));
-  assert.ok(snapshot.items.some((x) => x.kind === "file_read" && x.output));
-  assert.ok(!JSON.stringify(snapshot).includes("private-activity-value"));
-  for (const item of await page.locator(".activity-event>summary").all())
-    await item.click();
-  assert.ok((await page.locator(".code-keyword").count()) > 0);
-  assert.ok((await page.locator(".diff-added").count()) > 0);
-  const activityPanel = page.locator(".activity-panel");
-  const olderScroll = await activityPanel.evaluate((x) => {
-    x.scrollTop = 40;
-    return x.scrollTop;
-  });
-  assert.ok(olderScroll > 0, "expanded activity is scrollable");
-  cli("add", "Preserve the activity reading position");
-  await until(
-    () =>
-      page
-        .locator(".task-title")
-        .filter({ hasText: "Preserve the activity reading position" })
-        .count()
-        .then((x) => x === 1),
-    "queue patch while reading older activity",
-  );
-  assert.equal(
-    await activityPanel.evaluate((x) => x.scrollTop),
-    olderScroll,
-    "older activity scroll survives refresh",
-  );
-  await page.screenshot({ path: path.join(temporary, "activity-desktop.png") });
-  const stoppedResponse = page.waitForResponse(
-    (r) => r.request().method() === "POST" && r.url().endsWith("/stop-now"),
-  );
-  await page.getByRole("button", { name: "Stop now", exact: true }).click();
-  assert.equal(
-    (await stoppedResponse).status(),
-    202,
-    "Stop now is accepted, not a later peer timeout",
-  );
-  await page.getByRole("button", { name: "Resume", exact: true }).waitFor();
-  assert.equal(
-    (await page.locator(".run-state").textContent()).trim(),
-    "Interrupted",
-  );
-  const owned = cli("show", b.id);
-  assert.equal(owned.status, "in_progress");
-  await stop();
-  await start();
-  await page.goto(origin + "/projects/wb/tasks?workspace=1");
-  await page.getByRole("button", { name: "Resume", exact: true }).waitFor();
-  assert.equal(cli("show", b.id).status, "in_progress");
-  assert.match(
-    await page.locator(".activity-notice").innerText(),
-    /unavailable|foreground|restart|retained|Loading/i,
-  );
-  assert.equal(
-    await page.locator(".run-follow-up").count(),
-    0,
-    "restart never resumes",
-  );
-
-  // Human questions, approval decisions, and successful steering use actual
-  // request/revision receipts and continue only after explicit submission.
-  cli("release", b.id);
-  for (const mode of [
-    "schedule_input_live",
-    "schedule_approval_live",
-    "schedule_followup_live",
-  ]) {
-    fs.writeFileSync(path.join(repo, "fake-mode"), mode);
-    await page.goto(origin + "/projects/wb/tasks?workspace=1");
-    await page
-      .getByRole("button", { name: "▷ Start next", exact: true })
-      .click();
-    await page.locator(".current-pellet").waitFor();
-    const target = new URL(
-      await page.locator(".current-pellet").getAttribute("href"),
-      origin,
-    ).pathname
-      .split("/")
-      .pop();
-    if (mode === "schedule_input_live") {
-      await page
-        .locator('.run-interaction textarea[name="answer.note"]')
-        .fill("Preserve this answer draft");
-      await page
-        .locator("[aria-label=Workspaces] .workspace-link")
-        .nth(1)
-        .click();
-      await page
-        .locator("[aria-label=Workspaces] .workspace-link")
-        .first()
-        .click();
-      await until(
-        () =>
-          page
-            .locator('.run-interaction textarea[name="answer.note"]')
-            .inputValue()
-            .then((x) => x === "Preserve this answer draft"),
-        "question draft survives workspace switch",
-      );
-      cli("add", "Background queue change during question");
-      await page.setViewportSize({ width: 390, height: 844 });
-      await page
-        .locator('.run-interaction input[name="answer.choice"]')
-        .fill("Focused");
-      await page.screenshot({
-        path: path.join(temporary, "question-narrow.png"),
-      });
-      assert.equal(
-        await page
-          .locator(".run-interaction form")
-          .evaluate((f) => f.checkValidity()),
-        true,
-        "complete answer fields",
-      );
-      const answerResponse = page.waitForResponse(
-        (r) =>
-          r.request().method() === "POST" && r.url().endsWith("/interaction"),
-      );
-      await page
-        .getByRole("button", { name: "Send exact answers", exact: true })
-        .click();
-      const answered = await answerResponse;
-      assert.equal(answered.status(), 202, "exact answers accepted");
-    } else if (mode === "schedule_approval_live") {
-      const approvalResponse = page.waitForResponse(r => r.request().method() === "POST" && new URL(r.url()).pathname.endsWith("/interaction"));
-      await page
-        .getByRole("button", { name: "Approve once", exact: true })
-        .click();
-      const approved = await approvalResponse;
-      assert.equal(approved.status(), 202, "Approval must receive an accepted receipt: " + (approved.status() === 202 ? "" : await approved.text()));
-    } else {
-      // A run is already "running" while thread/turn startup still changes its
-      // revision. Wait for the implementation receipt before steering that turn.
-      await until(() => page.locator(".run-details > .run-facts").evaluate(node =>
-        Array.from(node.querySelectorAll("div")).some(row =>
-          row.querySelector("dt")?.textContent === "Phase" &&
-          row.querySelector("dd")?.textContent.toLowerCase() === "implementation")),
-      "Follow-up requires the active implementation receipt");
-      await page
-        .locator(".run-follow-up textarea")
-        .fill("Keep the change focused.");
-      const followUpResponse = page.waitForResponse(r => r.request().method() === "POST" && new URL(r.url()).pathname.endsWith("/follow-up"));
-      await page
-        .getByRole("button", { name: "Send follow-up", exact: true })
-        .click();
-      const followed = await followUpResponse;
-      assert.equal(followed.status(), 202, "Follow-up must receive an accepted receipt: " + (followed.status() === 202 ? "" : await followed.text()));
-    }
-    try {
-      await until(
-        () => cli("show", target).status === "closed",
-        mode + " completes only after intervention",
-      );
-    } catch (error) {
-      console.log(await page.locator("#execution").innerText());
-      console.log(await page.locator("#request-feedback").innerText());
-      throw error;
-    }
-    await page.setViewportSize({ width: 1280, height: 800 });
-  }
   assert.deepEqual(errors, []);
   assert.deepEqual(
     external.filter((x) => !/^http:\/\/127\.0\.0\.1:/.test(x)),
     [],
   );
   console.log(
-    "PASS Workbench layout, themes, keyboard, conflicts, routing, checkpoints, activity, drafts, and restart",
+    "PASS Workbench layout, themes, keyboard, conflicts, workspace view, checkpoints, and drafts",
   );
   console.log("Visual artifacts: " + temporary);
 })()

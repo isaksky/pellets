@@ -26,9 +26,6 @@ func (h *handler) loadGroups(r *http.Request, data *pageData, segments []string)
 		return err
 	}
 	query := url.Values{}
-	if execution := r.URL.Query().Get("execution"); execution != "" {
-		query.Set("execution", execution)
-	}
 	base := "/projects/" + url.PathEscape(data.Project.Code) + "/groups"
 	data.GroupsURL = base
 	suffix := ""

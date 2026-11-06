@@ -1176,7 +1176,7 @@ func (data pelletDetailData) RenderHuman(writer io.Writer) error {
 	for _, field := range []struct {
 		name  string
 		value *string
-	}{{"Execution model", data.Model}, {"Reasoning effort", data.ReasoningEffort}} {
+	}{{"Model", data.Model}, {"Reasoning effort", data.ReasoningEffort}} {
 		if field.value != nil {
 			if _, err := fmt.Fprintf(writer, "%s: %s\n", field.name, *field.value); err != nil {
 				return err

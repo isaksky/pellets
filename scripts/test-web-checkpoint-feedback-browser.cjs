@@ -1,4 +1,4 @@
-// Checkpoint failures after real assignment/execution patches, in disposable data.
+// Checkpoint failures after real creation and live-update patches, in disposable data.
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
 const {execFileSync, spawn} = require('node:child_process');
@@ -10,7 +10,7 @@ const baseline = process.env.PELLETS_FEEDBACK_BASELINE;
 const binary = baseline || path.join(temporary, 'pl');
 const artifacts = process.env.PELLETS_BROWSER_ARTIFACTS;
 const engine = process.env.PELLETS_BROWSER_ENGINE || 'chromium';
-const env = {...process.env, PELLETS_CODEX_EXECUTABLE:path.join(temporary, 'missing-codex')};
+const env = {...process.env};
 const cli = (...args) => JSON.parse(execFileSync(binary, ['--json', ...args], {cwd:fixture, env, encoding:'utf8'})).data;
 let server, browser, page;
 const errors = [];
@@ -23,21 +23,22 @@ async function capture(name) {
   assert.ok(screenshot.length>8 && screenshot.subarray(1,4).toString()==='PNG','Capture must contain a readable PNG');
   fs.writeFileSync(path.join(directory, baseline?'before.json':'after.json'), JSON.stringify({clip,theme:'light',viewport:page.viewportSize(),scale:1,errors},null,2));
 }
+let patches = 0;
 async function patchAwayFeedback(kind) {
-  if (kind === 'assignment') {
-    await page.locator('#assignment-popover > summary').click();
-    await page.locator('.assignment-form [name=include_ungrouped]').check();
-    await page.getByRole('button', {name:'Save assignments',exact:true}).click();
-    await page.waitForFunction(() => !document.querySelector('#request-feedback'));
+  if (kind === 'create') {
+    // A real form mutation returns an authoritative Datastar patch bundle.
+    const disclosure = page.locator('.pellet-create');
+    await disclosure.locator(':scope > summary').click();
+    await disclosure.locator('[name=title]').fill('Patch from creation ' + (++patches));
+    await disclosure.getByRole('button', {name:'Create pellet', exact:true}).click();
+    await page.waitForFunction(() => !document.querySelector('.pellet-create').open);
   } else {
-    if(!await page.locator('#right-panel').isVisible())await page.locator('#toggle-execution').click();
-    await page.locator('#execution-tab').click();
-    await page.getByRole('button',{name:/Start next/}).click();
-    await page.getByRole('button',{name:'Check again',exact:true}).waitFor();
-    assert.equal(await page.locator('#request-feedback').evaluate(el=>!!el.closest('.run-controls')),true);
-    await page.getByRole('button',{name:'Cancel',exact:true}).click();
-    await page.waitForFunction(() => !document.querySelector('#request-feedback'));
+    // A change made elsewhere arrives as a live refresh patch.
+    const added = cli('add', 'Patch from elsewhere ' + (++patches));
+    await page.evaluate(() => document.dispatchEvent(new CustomEvent('pellets-refresh')));
+    await page.locator('#task-' + added.id).waitFor();
   }
+  await page.waitForFunction(() => !document.querySelector('#request-feedback') || document.querySelector('#request-feedback').hidden);
 }
 async function failAction(selector, kind) {
   const form = page.locator(selector), button = form.locator('button');
@@ -66,7 +67,6 @@ async function failAction(selector, kind) {
     for(const theme of ['light','dark','icy','gruvbox-light','gruvbox-dark']) for(const width of [1280,1092,390]) {
       await page.setViewportSize({width,height:900});
       await page.evaluate(theme=>window.Workbench.applyTheme(theme),theme);
-      if(width===390 && await page.locator('#right-panel').isVisible())await page.locator('#toggle-execution').click();
       if(kind==='remove' && !await form.evaluate(el=>el.closest('.row-menu').open))await page.locator('.row-menu').filter({has:form}).locator(':scope > summary').click();
       await notice.scrollIntoViewIfNeeded();
       const box=await notice.boundingBox();
@@ -93,10 +93,10 @@ async function failAction(selector, kind) {
   browser=await engines[engine].launch({headless:true,...(process.env.PELLETS_BROWSER_EXECUTABLE?{executablePath:process.env.PELLETS_BROWSER_EXECUTABLE}:{})});page=await browser.newPage({viewport:{width:1280,height:900},deviceScaleFactor:1,reducedMotion:'reduce'});await page.bringToFront();page.setDefaultTimeout(30000);page.setDefaultNavigationTimeout(60000);
   page.on('pageerror',error=>errors.push(error.message));
   await page.addInitScript(()=>{window.EventSource=undefined;});
-  await page.goto(origin+'/projects/'+target.project+'/tasks?workspace=1');
+  await page.goto(origin+'/projects/'+target.project+'/tasks');
   await page.evaluate(()=>window.Workbench.applyTheme('light'));
-  await patchAwayFeedback('assignment');console.log(engine+': assignment patched');
-  await patchAwayFeedback('execution');console.log(engine+': execution patched');
+  await patchAwayFeedback('create');console.log(engine+': creation patched');
+  await patchAwayFeedback('live');console.log(engine+': live update patched');
   const row=page.locator('#task-'+checkpoint.id);
   await row.locator('.row-menu > summary').click();
   const remove=await failAction('[data-checkpoint-remove-inline]','remove');
@@ -104,8 +104,8 @@ async function failAction(selector, kind) {
   await remove.focus();await page.keyboard.press('Enter');
   await page.locator('[data-checkpoint-undo] button').waitFor();
   await row.waitFor({state:'detached'});
-  await patchAwayFeedback('assignment');console.log(engine+': assignment patched');
-  await patchAwayFeedback('execution');console.log(engine+': execution patched');
+  await patchAwayFeedback('create');console.log(engine+': creation patched');
+  await patchAwayFeedback('live');console.log(engine+': live update patched');
   const undo=await failAction('[data-checkpoint-undo]','undo');
   assert.equal(cli('show',checkpoint.id).status,'maybe_later');
   await undo.focus();await page.keyboard.press('Enter');
@@ -113,7 +113,7 @@ async function failAction(selector, kind) {
   await page.waitForFunction(id=>document.activeElement?.id===id,'review-actions-'+checkpoint.id);
   assert.equal(cli('show',checkpoint.id).status,'open');
   if(!baseline)assert.deepEqual(errors,[]);
-  console.log(JSON.stringify({engine,baseline:!!baseline,errors,result:baseline?'Recorded original Remove/Undo failures':'PASS remove/undo after assignment and execution patches, retry, focus and duplicate protection'}));
+  console.log(JSON.stringify({engine,baseline:!!baseline,errors,result:baseline?'Recorded original Remove/Undo failures':'PASS remove/undo after creation and live-update patches, retry, focus and duplicate protection'}));
 })().catch(async error=>{await page?.screenshot({path:path.join(temporary,'failure.png'),timeout:5000}).catch(()=>{});console.error(error);console.error('Fixture:',temporary);process.exitCode=1;}).finally(async()=>{
   if(page)await page.unrouteAll({behavior:'ignoreErrors'});await browser?.close();
   if(server?.exitCode===null){const done=new Promise(r=>server.once('exit',r));server.kill('SIGINT');await done;}

@@ -40,13 +40,9 @@ async function flush() {
 // Import existing browser preferences once per database, never overwriting a
 // preference already saved by another tab or browser.
 window.addEventListener('DOMContentLoaded', () => {
-  let tab = 'execution';
-  try { if (localStorage.getItem('pellets-right-panel-tab') === 'plan') tab = 'plan'; } catch (_) {}
   const defaults = {
     theme: root.dataset.themeChoice,
     navigation_visible: String(!root.classList.contains('navigation-collapsed')),
-    execution_visible: String(!root.classList.contains('execution-collapsed')),
-    right_panel_tab: root.dataset.rightPanelTab || tab,
   };
   for (const [key, value] of Object.entries(defaults)) if (!(key in initial) && !pending.has(key)) saveSetting(key, value, true);
 });

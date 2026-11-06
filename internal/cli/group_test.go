@@ -2,23 +2,19 @@ package cli
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"pellets/internal/app"
-	"pellets/internal/discovery"
 	"pellets/internal/output"
 	"pellets/internal/storage"
-	"pellets/internal/storage/sqlite"
 )
 
 func groupTestApp(t *testing.T) (*App, string) {
@@ -115,34 +111,6 @@ func TestGroupCLIContextLifecycleAndRouting(t *testing.T) {
 	a.stdin = errorReader{}
 	g = runGroup(t, a, "group", "edit", id, "--context", markdown)
 	runPelletCommand(t, a, "add", "member", "--group", "parser")
-	ctx := context.Background()
-	projects, err := sqlite.OpenProjectDatabase(ctx, discovery.DatabasePath(root))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer projects.Close()
-	project, err := projects.FindProjectByCode(ctx, "groups")
-	if err != nil {
-		t.Fatal(err)
-	}
-	reader, err := sqlite.OpenWebReader(ctx, discovery.DatabasePath(root))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer reader.Close()
-	writer, err := sqlite.OpenWebWriter(ctx, discovery.DatabasePath(root))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer writer.Close()
-	routing, err := reader.ReadProjectRouting(ctx, project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	routing, err = writer.SaveWorkspaceAssignment(ctx, project, project.Workspaces[0].ID, routing.Version, storage.WorkspaceAssignment{Mode: "explicit", Groups: []string{"parser"}})
-	if err != nil {
-		t.Fatal(err)
-	}
 	renamed := runGroup(t, a, "group", "rename", id, "renamed", "--revision", strconv.FormatInt(g.Revision, 10))
 	if renamed.ID != g.ID || renamed.Context != markdown || renamed.Revision != g.Revision+1 {
 		t.Fatalf("rename: %+v", renamed)
@@ -153,10 +121,6 @@ func TestGroupCLIContextLifecycleAndRouting(t *testing.T) {
 	}
 	if list := runPelletCommand(t, a, "list", "--group", "renamed"); !strings.Contains(list, "groups-1") {
 		t.Fatal(list)
-	}
-	updated, err := reader.ReadProjectRouting(ctx, project)
-	if err != nil || updated.Version == routing.Version || !reflect.DeepEqual(updated.Assignment(project.Workspaces[0].ID).Groups, []string{"renamed"}) {
-		t.Fatalf("routing: %+v %v", updated, err)
 	}
 }
 

@@ -5,10 +5,8 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"path/filepath"
-	"reflect"
 	"testing"
 
-	"pellets/internal/domain"
 	"pellets/internal/storage"
 )
 
@@ -22,7 +20,7 @@ func TestPelletPreferencesRoundTripAndScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(p.ExecutionPreferences(), &storage.PelletExecutionPreferences{Model: &model, ReasoningEffort: &effort}) {
+	if p.Model == nil || *p.Model != model || p.ReasoningEffort == nil || *p.ReasoningEffort != effort {
 		t.Fatal(p)
 	}
 	replay, err := r.CreatePellet(ctx, f.main, storage.NewPellet{Title: "preferences", Model: &model, ReasoningEffort: &effort, RequestID: &id})
@@ -82,39 +80,6 @@ func TestPelletPreferencesMigration(t *testing.T) {
 	}
 	assertPragmaInt(t, upgraded, "user_version", LatestSchemaVersion)
 }
-func TestExecutionPreferenceSnapshotRejectsConcurrentEdit(t *testing.T) {
-	f := newPelletRepositoryFixture(t)
-	r := f.open(t)
-	defer r.Close()
-	ctx := context.Background()
-	p, err := r.CreatePellet(ctx, f.main, storage.NewPellet{Title: "snapshot"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = r.TransitionPellet(ctx, f.main, p.Reference, storage.PelletLifecycleRequest{Operation: storage.PelletStart}); err != nil {
-		t.Fatal(err)
-	}
-	capture := runCapture(f.main.Project.ID, f.main.Workspace.ID, p.Reference.Number)
-	capture.ExpectedPreferences = p.ExecutionPreferences()
-	effort := "medium"
-	if _, err = r.UpdatePellet(ctx, f.main, p.Reference, storage.PelletChanges{ReasoningEffort: storage.NullableTextChange{Set: true, Value: &effort}}); err != nil {
-		t.Fatal(err)
-	}
-	db := ProjectDatabase{db: r.db}
-	if _, err = db.CreateExecutionRun(ctx, capture); err == nil {
-		t.Fatal("preflight race accepted")
-	}
-	assertPelletQueryInt(t, r.db, "SELECT count(*) FROM execution_runs", 0)
-	capture.ExpectedPreferences.ReasoningEffort = &effort
-	if _, err = db.CreateExecutionRun(ctx, capture); err != nil {
-		t.Fatal(err)
-	}
-	p, err = r.ReadPellet(ctx, f.main, domain.PelletReference{ProjectCode: f.main.Project.Code, Number: p.Reference.Number})
-	if err != nil || p.ImplementationRevision != 1 {
-		t.Fatal(p, err)
-	}
-}
-
 func TestLegacyCreationReceiptInheritsPreferences(t *testing.T) {
 	f := newPelletRepositoryFixture(t)
 	r := f.open(t)

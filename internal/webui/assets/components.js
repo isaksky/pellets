@@ -161,7 +161,7 @@ class Menu extends Disclosure {
   connect() {
     this.typed = "";
     this.listen(document, "click", event => {
-      if (this.open && !this.contains(event.target) && !event.target.closest(".select-popover, [data-edit-assignment], [data-project-settings]")) this.close();
+      if (this.open && !this.contains(event.target) && !event.target.closest(".select-popover")) this.close();
     });
     this.listen(this, "keydown", event => {
       if (event.defaultPrevented || event.target.closest("pl-menu") !== this) return;
@@ -172,7 +172,7 @@ class Menu extends Disclosure {
       const navigation = ["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key);
       // Space and Enter retain native button/link activation.
       if (!navigation && (event.key.length !== 1 || event.key === " ")) return;
-      const choices = Array.from(this.querySelectorAll('[role="menuitem"], .row-popover button, .assignment-form button, .recipient-form button, .record-actions-panel button, .record-actions-panel a'))
+      const choices = Array.from(this.querySelectorAll('[role="menuitem"], .row-popover button, .record-actions-panel button, .record-actions-panel a'))
         .filter(choice => !choice.matches(':disabled, [aria-disabled="true"]') && !choice.closest("[hidden]") && choice.closest("pl-menu") === this);
       if (!choices.length) return;
       event.preventDefault(); this.open = true;
@@ -353,7 +353,7 @@ for (const [name, definition] of Object.entries({button: Button, field: Field, c
 // wrapper owns lifecycle; native IDs, names, events and form receipts stay put.
 export function wrapControl(control) {
   const tag = control.tagName.toLowerCase();
-  const name = tag === "button" || tag === "a" ? "button" : tag === "select" ? "select" : tag === "dialog" ? "dialog" : tag === "details" ? (control.matches(".switcher, .create-popover, .filter-options, .assignment-popover, .record-actions, .row-menu, .project-record") ? "menu" : "disclosure") : tag === "svg" ? "icon" : control.type === "checkbox" ? "checkbox" : "field";
+  const name = tag === "button" || tag === "a" ? "button" : tag === "select" ? "select" : tag === "dialog" ? "dialog" : tag === "details" ? (control.matches(".switcher, .create-popover, .filter-options, .record-actions, .row-menu, .project-record") ? "menu" : "disclosure") : tag === "svg" ? "icon" : control.type === "checkbox" ? "checkbox" : "field";
   if (control.parentElement?.localName === `pl-${name}`) return control.parentElement;
   const wrapper = document.createElement(`pl-${name}`);
   wrapper.append(control);

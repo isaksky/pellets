@@ -23,11 +23,10 @@ Other implementation defaults:
   beside the existing **Queue order** action; switching preserves filters.
 - Open and in-progress records with a priority can move. Closed and maybe-later
   records cannot move or serve as drop anchors. Moving in-progress work retains
-  its owner and does not interrupt execution. Subsequent selection still respects
-  existing resume, routing, and checkpoint-readiness rules.
+  its owner. Subsequent selection still respects existing resume and
+  checkpoint-readiness rules.
 - This operates on the shared project priority order, including when browsing a
-  workspace's results. Group membership and workspace assignments are separate
-  operations.
+  workspace's results. Group membership is a separate operation.
 
 ## Interaction
 
@@ -115,7 +114,7 @@ usable independently of the display sort.
    in `workbench.css`; reuse existing theme tokens.
 4. **Protect live updates.** Extend the existing refresh protection so incoming
    queue patches, including already-started responses, cannot replace rows
-   during a gesture. Continue independent execution updates. Release the guard
+   during a gesture. Release the guard
    on drop/cancel and request a fresh authoritative queue. Navigation or UI
    version changes cancel the gesture and clean up listeners, capture, preview,
    and scrolling. A pending move uses the existing foreground mutation lock.
@@ -135,7 +134,7 @@ captures and a reproduction index according to [UI guidance](ui-agent-guidance.m
 Add focused Go tests for target-version conflicts, atomic rejection, active-state
 validation, unchanged ownership/review scope, and queue-mode responses. Reuse
 existing priority allocation and rebalance tests; verify reordered open work is
-selected according to existing scheduler rules.
+selected according to existing `pl next` and `pl start-next` rules.
 
 Add a dedicated Chromium browser suite covering both directions, first/last
 positions, filtered gaps with hidden records, workspace views, disallowed sorts

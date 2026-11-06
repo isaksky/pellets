@@ -7,13 +7,6 @@ import (
 	"testing"
 )
 
-func TestMCPDeclineBypassesRequiredAnswerValidation(t *testing.T) {
-	templates := embeddedText(t, "templates/main.html")
-	if !strings.Contains(templates, `<button type="submit" name="action" value="decline" formnovalidate>Decline</button>`) {
-		t.Fatal("MCP decline remains blocked by required answer controls")
-	}
-}
-
 func TestEmbeddedUIAssetsStayOfflineAccessibleResponsiveAndStateAware(t *testing.T) {
 	t.Parallel()
 	css := embeddedText(t, "assets/app.css") + embeddedText(t, "assets/workbench.css")
@@ -33,17 +26,17 @@ func TestEmbeddedUIAssetsStayOfflineAccessibleResponsiveAndStateAware(t *testing
 			}
 		}
 	}
-	for _, required := range []string{`:focus-visible`, `.state-changed`, `.status-in_progress`, `.conflict-state`, `.error-state`, `@media(max-width:600px)`, `@media(prefers-reduced-motion:reduce)`, `#record-dialog:not([open])`, `.navigation-collapsed #project-drawer`, `.execution-collapsed #execution`} {
+	for _, required := range []string{`:focus-visible`, `.state-changed`, `.status-in_progress`, `.conflict-state`, `.error-state`, `@media(max-width:600px)`, `@media(prefers-reduced-motion:reduce)`, `#record-dialog:not([open])`, `.navigation-collapsed #project-drawer`} {
 		if !strings.Contains(compactCSS(css), compactCSS(required)) {
 			t.Fatalf("CSS missing %q", required)
 		}
 	}
-	for _, required := range []string{`new EventSource("/events?ui_revision="`, `pellets-invalidate`, `data-on-interval__duration.35s`, `id="project-drawer"`, `id="project-record"`, `data-protect-dirty`, `datastar-fetch`, `state.automatic && (dirtyInspector()`, `beforeunload`, `Discard unsaved inspector changes?`, `form.dataset.schedulePending === "true"`, `form.dataset.schedulePending = "true"`, `if (!confirmed)`, `inspectorOpener = null`} {
+	for _, required := range []string{`new EventSource("/events?ui_revision="`, `pellets-invalidate`, `data-on-interval__duration.35s`, `id="project-drawer"`, `id="project-record"`, `data-protect-dirty`, `datastar-fetch`, `state.automatic && (dirtyInspector()`, `beforeunload`, `Discard unsaved inspector changes?`, `inspectorOpener = null`} {
 		if !strings.Contains(javascript+templates, required) {
 			t.Fatalf("authoritative update/input protection missing %q", required)
 		}
 	}
-	for _, required := range []string{`dialog.showModal()`, `event.preventDefault();closeRecord()`, `focus({preventScroll:true})`, `setSelectionRange(`, `stream.close()`, `pellets-activity`, `node.dataset.eventId`, `workspace.scrollTop=workspaceTop`, `localStorage.setItem("pellets-panels"`, `drafts.delete(formKey(form))`, `expansions.set(node.id,node.open)`} {
+	for _, required := range []string{`dialog.showModal()`, `event.preventDefault();closeRecord()`, `focus({preventScroll:true})`, `setSelectionRange(`, `localStorage.setItem("pellets-panels"`, `drafts.delete(formKey(form))`, `expansions.set(el.id,el.open)`} {
 		if !strings.Contains(compactCSS(workbench), compactCSS(required)) {
 			t.Fatalf("Workbench interaction/state contract missing %q", required)
 		}
@@ -59,14 +52,13 @@ func TestEmbeddedUIAssetsStayOfflineAccessibleResponsiveAndStateAware(t *testing
 			t.Fatalf("obsolete transport markup %q", forbidden)
 		}
 	}
-	for _, required := range []string{`<dialog id="record-dialog"`, `aria-labelledby="inspector-title"`, `aria-live="polite"`, `aria-label="Close inspector"`, `Skip to content`, `aria-controls="project-drawer"`, `aria-controls="execution"`, `Gruvbox Light`, `Gruvbox Dark`, `>Light<`, `>Dark<`, `>Icy<`} {
+	for _, required := range []string{`<dialog id="record-dialog"`, `aria-labelledby="inspector-title"`, `aria-live="polite"`, `aria-label="Close inspector"`, `Skip to content`, `aria-controls="project-drawer"`, `Gruvbox Light`, `Gruvbox Dark`, `>Light<`, `>Dark<`, `>Icy<`} {
 		if !strings.Contains(templates, required) {
 			t.Fatalf("accessible Workbench markup missing %q", required)
 		}
 	}
-	footer := templates[strings.Index(templates, `<footer class="statusbar"`):]
-	if strings.Index(footer, `id="theme-select"`) > strings.Index(footer, `id="toggle-execution"`) {
-		t.Fatal("theme selector must precede the execution toggle")
+	if strings.Contains(templates, `toggle-execution`) || strings.Contains(templates, `id="right-panel"`) {
+		t.Fatal("removed execution sidebar is still rendered")
 	}
 	if len(datastar) < 30000 || !strings.Contains(datastar, "Datastar v1.0.3") || !strings.Contains(license, "Copyright © Star Federation") {
 		t.Fatal("pinned Datastar distribution or license is incomplete")
@@ -101,49 +93,6 @@ func TestTaskRowPointerTargetKeepsOneKeyboardAccessibleNativeLink(t *testing.T) 
 	if !strings.Contains(row, `<summary aria-label="Actions for {{.Pellet.Reference}}">`) || !strings.Contains(row, `role="menu"`) {
 		t.Fatal("row actions must remain independently keyboard accessible")
 	}
-}
-
-func TestScheduleStartScopeSerializationNeverLeaksIntoStopForms(t *testing.T) {
-	t.Parallel()
-	templates := embeddedText(t, "templates/main.html")
-	javascript := embeddedText(t, "assets/app.js")
-	start := scheduleFormMarkup(t, templates, `action="/projects/{{$.Project.Code}}/schedules" method="post" data-schedule`)
-	for _, name := range []string{"group_scope", "group", "external_id", "q", "status"} {
-		if strings.Contains(start, `name="`+name+`"`) {
-			t.Fatalf("browsing filter %s leaked into assigned execution start: %s", name, start)
-		}
-	}
-	if !strings.Contains(start, `name="workspace_id"`) || !strings.Contains(start, `name="mode"`) || !strings.Contains(start, `Workspace group assignments`) {
-		t.Fatal("start must explicitly select workspace and intent under saved assignments")
-	}
-	for _, action := range []string{"stop-after", "stop-now"} {
-		form := scheduleFormMarkup(t, templates, `/`+action+`" method="post" data-schedule`)
-		for _, name := range []string{"group_scope", "group", "external_id", "workspace_id", "mode"} {
-			if strings.Contains(form, `name="`+name+`"`) {
-				t.Fatalf("%s form carries unrelated %s", action, name)
-			}
-		}
-	}
-	// Exact-group choices still exist on explicit recovery forms and must be
-	// normalized only when that form actually contains a scope field.
-	for _, required := range []string{`fields.has("group_scope") && fields.get("group_scope") !== "ungrouped"`, `fields.set("group_scope", fields.get("group") ? "value" : "any");`} {
-		if !strings.Contains(javascript, required) {
-			t.Fatalf("exact recovery filter contract missing %q", required)
-		}
-	}
-}
-
-func scheduleFormMarkup(t *testing.T, templates, marker string) string {
-	t.Helper()
-	start := strings.Index(templates, marker)
-	if start < 0 {
-		t.Fatalf("schedule form marker missing: %q", marker)
-	}
-	end := strings.Index(templates[start:], "</form>")
-	if end < 0 {
-		t.Fatalf("schedule form is incomplete: %q", marker)
-	}
-	return templates[start : start+end+len("</form>")]
 }
 
 func TestTaskTitleColumnUsesAvailableWidthBeforeTruncating(t *testing.T) {

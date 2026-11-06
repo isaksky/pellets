@@ -70,7 +70,7 @@ const source = '# Overview &amp; *verification*\n\n' + paragraph +
   const diagramGate = new Promise(resolve => releaseDiagram = resolve);
   await page.route('**/mermaid-*.js', async route => { await diagramGate; await route.continue(); });
   const groupFilter = 'v' + Buffer.from('docs').toString('base64url');
-  await page.goto(origin + '/projects/outline/tasks?workspace=1&group=' + groupFilter + '&external_id=outline%3Afixture');
+  await page.goto(origin + '/projects/outline/tasks?group=' + groupFilter + '&external_id=outline%3Afixture');
   await page.locator(`#task-${record.id} .task-title`).click();
   const host = page.locator('#record-dialog [data-description]');
   const reader = host.locator('pl-description-reader'), view = host.locator('.markdown-body');
@@ -98,7 +98,7 @@ const source = '# Overview &amp; *verification*\n\n' + paragraph +
   assert.equal(await view.locator('pl-diagram').getAttribute('data-state'), 'pending');
   await page.locator('#main').evaluate(node => node.scrollTop = 150);
   const surroundings = async () => page.evaluate(() => ({url:location.href, window:[scrollX,scrollY],
-    panes:[...document.querySelectorAll('#main,.navigation,.run-workspace,.activity-panel,.inspector-scroll')].map(node => [node.scrollLeft,node.scrollTop])}));
+    panes:[...document.querySelectorAll('#main,.navigation,.inspector-scroll')].map(node => [node.scrollLeft,node.scrollTop])}));
   const before = await surroundings();
   const navigate = async (index, keyboard = false) => {
     if (keyboard) { await links.nth(index).focus(); await page.keyboard.press('Enter'); }
@@ -302,7 +302,7 @@ const source = '# Overview &amp; *verification*\n\n' + paragraph +
   // including short trailing sections that share a clamped scroll destination.
   const compactIDs = await links.evaluateAll(nodes => nodes.map(node => node.dataset.descriptionAnchor));
   const background = () => page.evaluate(() => ({url:location.href, window:[scrollX,scrollY],
-    panes:[...document.querySelectorAll('#main,.run-workspace,.activity-panel')].map(node => [node.scrollLeft,node.scrollTop])}));
+    panes:[...document.querySelectorAll('#main')].map(node => [node.scrollLeft,node.scrollTop])}));
   const compactBefore = await background();
   for (let i=0;i<compactIDs.length;i++) {
     await toggle.click();

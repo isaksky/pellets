@@ -15,15 +15,10 @@ type checkpointScopeChoice struct {
 	Selected bool
 }
 
-type checkpointHistoryView struct {
-	storage.CheckpointScopeHistory
-	Outcome *checkpointOutcomeView
-}
-
 type checkpointManagementView struct {
 	Open    bool
 	Choices []checkpointScopeChoice
-	History []checkpointHistoryView
+	History []storage.CheckpointScopeHistory
 }
 
 func (h *handler) loadCheckpointManagement(ctx context.Context, project storage.Project, pellet storage.Pellet) (*checkpointManagementView, error) {
@@ -47,15 +42,7 @@ func (h *handler) loadCheckpointManagement(ctx context.Context, project storage.
 	if err != nil {
 		return nil, err
 	}
-	for _, entry := range history {
-		generation := pellet
-		generation.ImplementationRevision = entry.ImplementationRevision
-		outcome, err := h.application.CheckpointOutcome(ctx, generation)
-		if err != nil {
-			return nil, err
-		}
-		view.History = append(view.History, checkpointHistoryView{CheckpointScopeHistory: entry, Outcome: makeCheckpointOutcomeView(outcome, project.Code, nil, storage.WebPelletSort{})})
-	}
+	view.History = history
 	return view, nil
 }
 

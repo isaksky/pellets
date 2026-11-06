@@ -1,4 +1,4 @@
-// Production emphasis/conditional-copy regression. Disposable data and protocol peer.
+// Production emphasis/conditional-copy regression. Disposable data.
 // PELLETS_EMPHASIS_BASELINE=/path/to/pl captures the original without new assertions.
 // PELLETS_BROWSER_ARTIFACTS selects persistent evidence.
 const assert = require('node:assert/strict');
@@ -9,10 +9,10 @@ const repository = path.resolve(__dirname, '..');
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'pellets-emphasis-'));
 const fixture = path.join(temporary, 'emphasis');
 const baseline = process.env.PELLETS_EMPHASIS_BASELINE;
-const binary = baseline || path.join(temporary, 'pl'), peer = path.join(temporary, 'codex');
+const binary = baseline || path.join(temporary, 'pl');
 const engine = 'chromium';
 const artifacts = process.env.PELLETS_BROWSER_ARTIFACTS || path.join(temporary, 'screenshots');
-const env = {...process.env, PATH:temporary+path.delimiter+process.env.PATH, PELLETS_CODEX_EXECUTABLE:peer, PELLETS_SUPERVISOR_PEER:'1'};
+const env = {...process.env};
 const check = (value, message) => { if (!baseline) assert.ok(value, message); };
 let server, browser, page;
 const captures = [];
@@ -61,30 +61,22 @@ async function quiet(selector) {
 }
 (async()=>{
   if(!baseline)execFileSync('go',['build','-o',binary,'./cmd/pl'],{cwd:repository});
-  execFileSync('go',['test','-c','-o',peer,'./internal/app'],{cwd:repository});
   fs.mkdirSync(fixture);execFileSync('git',['init','-q'],{cwd:fixture});
   for(const args of [['--help'],['init-db','--help'],['add','--help'],['memory','--help']])execFileSync(binary,args,{cwd:fixture});
   cli('init-db'); const first=cli('add','Audit action hierarchy','--group','Interface');
   cli('add','Review interface changes','--review-targets',first.id);
   const bindingFile=path.join(fixture,'.git','pellets-database.json'),binding=JSON.parse(fs.readFileSync(bindingFile));
   assert.ok(fs.realpathSync(path.resolve(path.dirname(bindingFile),binding.path)).startsWith(fs.realpathSync(fixture)+path.sep));
-  fs.writeFileSync(path.join(fixture,'fake-mode'),'planning_full');
   server=spawn(binary,['server','--port','0','--no-open'],{cwd:fixture,env});
   const origin=await new Promise((resolve,reject)=>{let out='',err='';server.stdout.on('data',d=>{out+=d;if(out.includes('\n'))resolve(out.split('\n')[0].trim());});server.stderr.on('data',d=>err+=d);server.once('error',reject);server.once('exit',code=>reject(Error(`Server ${code}: ${err}`)));});
   browser=await chromium.launch({headless:true});
   page=await browser.newPage({viewport:{width:1280,height:900},deviceScaleFactor:1,hasTouch:true});page.setDefaultTimeout(15000);
   const errors=[];page.on('pageerror',e=>errors.push(e.message));
-  const url=origin+'/projects/'+first.project+'/tasks?workspace=1';
+  const url=origin+'/projects/'+first.project+'/tasks';
   await page.goto(url);
-  if (!await page.locator('#right-panel').isVisible()) await page.locator('#toggle-execution').click();
-  await page.locator('#plan-tab').click();await page.locator('#plan-message').waitFor();
-  assert.equal(await page.locator('[data-plan=new]').isVisible(),false,'Empty chat has no reset');
-  await page.locator('#plan-message').fill('Propose action hierarchy checks');await page.locator('.plan-send').click();
-  await page.locator('.plan-card').first().waitFor();await page.evaluate(()=>window.Planner.flush());
   for(const theme of (process.env.PELLETS_EMPHASIS_CASE==='descriptions'?[]:['gruvbox-light','gruvbox-dark','light','dark','icy']))for(const width of [1280,1092,390]){
     const scene=theme+'-'+width;await page.setViewportSize({width,height:900});
     await page.goto(url);await setTheme(theme);
-    if(!await page.locator('#right-panel').isVisible())await page.locator('#toggle-execution').click();await page.locator('#execution-tab').click();if(width===390)await page.locator('#toggle-execution').click();
     await page.locator('#filter-summary').click();await page.locator('.filter-fields:popover-open').waitFor();
     await capture(scene+'-empty-filters','.filter-fields',410);
     check(!await page.getByRole('link',{name:'Clear filters',exact:true}).isVisible(),'No redundant filter reset');
@@ -95,7 +87,6 @@ async function quiet(selector) {
     await page.locator('[data-checkpoint-clear]').press('Enter');await page.locator('[data-checkpoint-composer]').waitFor({state:'hidden'});
     if(process.env.PELLETS_EMPHASIS_CASE==='review'){console.log('PASS '+engine+'/'+scene+': review composer');continue;}
     await page.goto(origin+'/projects/'+first.project+'/memories?workspace=1');
-    if(width===390 && await page.locator('#right-panel').isVisible())await page.locator('#toggle-execution').click();
     await capture(scene+'-empty-memories','#main',320);
     check(!await page.locator('[data-create-memory]').count(),'One memory creation entry point');
     check(await page.getByRole('heading',{name:'No memories yet',exact:true}).count(),'Operational empty copy');
@@ -103,26 +94,12 @@ async function quiet(selector) {
     await page.evaluate(()=>document.dispatchEvent(new CustomEvent('pellets-refresh')));await frame();
     assert.equal(await page.locator('.create-popover textarea').inputValue(),'Unsubmitted memory draft');
     await page.locator('.create-popover textarea').fill('');await page.getByText('New memory',{exact:true}).click();
-    if(!await page.locator('#right-panel').isVisible())await page.locator('#toggle-execution').click();
-    await page.locator('#plan-tab').click();await page.locator('.plan-card').first().waitFor();
-    await capture(scene+'-proposals','#planning-panel');await quiet('[data-plan=dismiss-all]');
-    await page.locator('.plan-open-draft').first().click();await page.locator('.plan-draft-dialog[open]').waitFor();
-    await capture(scene+'-proposal-editor','.plan-draft-dialog[open]');
-    await quiet('[data-plan=refine]');await quiet('[data-plan=split]');
-    await page.locator('[data-plan=split]').first().click();await quiet('[data-plan=cancel-split]');
-    await page.locator('[data-plan=cancel-split]').first().click();await page.keyboard.press('Escape');
-    assert.equal(await page.locator('.plan-open-draft').first().evaluate(e=>e===document.activeElement),true);
-    await page.locator('[data-plan=new]').click();await page.locator('#plan-new-dialog[open]').waitFor();
-    await capture(scene+'-new-chat','#plan-new-dialog');await quiet('[data-plan=cancel-new]');
-    if(width===390)await page.locator('[data-plan=cancel-new]').tap();else await page.locator('[data-plan=cancel-new]').press('Enter');assert.equal(await page.locator('.plan-card').count(),2);
-    console.log('PASS '+engine+'/'+scene+': filters, review, memory creation, proposals, keyboard and draft preservation');
+    console.log('PASS '+engine+'/'+scene+': filters, review, memory creation, keyboard and draft preservation');
   }
   if(['review','actions'].includes(process.env.PELLETS_EMPHASIS_CASE))return;
   for(const theme of ['gruvbox-light','gruvbox-dark','light','dark','icy'])for(const width of [1280,1092,390]){
     await page.setViewportSize({width,height:900});await page.goto(url);
     await setTheme(theme);
-    if(!await page.locator('#right-panel').isVisible())await page.locator('#toggle-execution').click();await page.locator('#execution-tab').click();
-    if(width===390 && await page.locator('#right-panel').isVisible())await page.locator('#toggle-execution').click();
     for(const kind of ['creation','record','group']) {
       if(kind==='creation')await page.getByText('+ New pellet',{exact:true}).click();
       if(kind==='record'){await page.locator('.task-title').first().click();await page.locator('#record-dialog[open]').waitFor();await page.locator('#record-dialog [data-description-mode=edit]').click();}
@@ -147,12 +124,11 @@ async function quiet(selector) {
     }
     console.log('PASS '+engine+'/'+theme+'/'+width+': creation, record and group description labels, modes and source');
   }
-  await page.setViewportSize({width:1280,height:900});await page.goto(url);if(!await page.locator('#right-panel').isVisible())await page.locator('#toggle-execution').click();await page.locator('#execution-tab').click();
+  await page.setViewportSize({width:1280,height:900});await page.goto(url);
   // Server patches the clear action after search/status changes, without rebuilding controls.
   await page.locator('#search').fill('Audit');await page.waitForURL(/q=Audit/);
   await page.locator('#filter-summary').click();await page.getByRole('link',{name:'Clear filters',exact:true}).waitFor();
   await page.getByRole('link',{name:'Clear filters',exact:true}).click();await page.waitForURL(u=>!u.searchParams.has('q'));
-  assert.equal(new URL(page.url()).searchParams.get('workspace'),'1');
   await page.locator('#filter-summary').click();check(!await page.getByRole('link',{name:'Clear filters',exact:true}).isVisible(),'Clear disappears after clearing');
   await page.keyboard.press('Escape');
   const memory=cli('memory','add','--text','Keep secondary actions quiet.','--created-by','agent');

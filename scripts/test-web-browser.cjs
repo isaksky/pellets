@@ -209,16 +209,16 @@ const until = async (predicate, message) => {
   await page.waitForTimeout(250);
   page.off('request', countRefresh);
   assert.equal(refreshRequests, 1, 'One invalidation must use one bundled request');
-  if (await page.locator('#toggle-execution').getAttribute('aria-expanded') === 'false')
-    await page.locator('#toggle-execution').click();
-  const executionMode=page.locator('#execution .select-trigger').first();
-  const modeLabel=await executionMode.getAttribute('aria-label');
-  await executionMode.focus();
+  await page.locator('#queue-filters > summary').click();
+  const statusFilter=page.locator('#queue-filters .select-trigger').first();
+  const modeLabel=await statusFilter.getAttribute('aria-label');
+  await statusFilter.focus();
   const focusedRefresh=page.waitForResponse(response=>response.request().headers()['pellets-target']==='live');
   await page.evaluate(()=>document.dispatchEvent(new CustomEvent('pellets-refresh')));
   await (await focusedRefresh).finished();
   await page.waitForTimeout(120);
-  assert.equal(await page.evaluate(label=>document.activeElement.matches('.select-trigger')&&document.activeElement.getAttribute('aria-label')===label&&!!document.activeElement.closest('#execution'),modeLabel),true,'Live refresh lost keyboard focus on the execution selection control');
+  assert.equal(await page.evaluate(label=>document.activeElement.matches('.select-trigger')&&document.activeElement.getAttribute('aria-label')===label&&!!document.activeElement.closest('#queue-filters'),modeLabel),true,'Live refresh lost keyboard focus on the queue filter selection control');
+  await page.locator('#queue-filters > summary').click();
   const rowMenu=page.locator('.task-row .row-menu').first();
   await rowMenu.locator('summary').click();
   const rowAction=rowMenu.locator('[data-insert-checkpoint="before"]');

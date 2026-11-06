@@ -57,21 +57,17 @@ func TestPelletsSkillGoldenPortableContract(t *testing.T) {
 		"external-id", "group", "focused", "--created-by agent", "--created-by human",
 		"pl --json memory approve", "Never edit the SQLite database directly", "commit `.pellets`",
 		"dependencies", "epics", "agent/PID ownership", "leases", "heartbeats",
-		"parallel Markdown task queue", "account status through app-server", "Codex owns credential storage and refresh",
-		"`pl` on the inherited child `PATH`", "missing tool",
-		"open-ended model ID", "normal Codex defaults", "gpt-5.6-sol", "high", "workspace-write",
-		"on-request", "approvals_reviewer=auto_review", "managed restrictions", "bound database",
-		"deterministic versioned Pellets skill/help prefix", "never a promise or inference of a cache hit",
-		"Keep planning in Pellets", "without resending it",
-		"`commit_subject`/`commit_body`", "standalone subject", "scope adjustments",
-		"240 bytes", "16384 UTF-8 bytes", "full message", "server-bound `Pellet:` trailer",
-		"Legacy subject-only receipts", "without regeneration", "already-satisfied work requires no message",
+		"parallel Markdown task queue", "--review-targets", "every selected ordinary Pellet is closed",
+		"never an inferred adjacent or first..last range", "Do not fix code as part of the review",
+		"`--after CHECKPOINT`", "stable `--request-id`", "Then close the checkpoint",
+		"Never create another checkpoint automatically", "never runs agents",
 	} {
 		if !strings.Contains(body, required) {
 			t.Errorf("skill body does not contain %q", required)
 		}
 	}
-	for _, forbidden := range []string{"Codex should", "Claude should", "MCP", "plugin.json", "AGENTS.md", "CLAUDE.md", "pellet-ID commit", "implement pellet"} {
+	for _, forbidden := range []string{"Codex should", "Claude should", "MCP", "plugin.json", "AGENTS.md", "CLAUDE.md", "pellet-ID commit", "implement pellet",
+		"app-server", "Run one", "Drain", "Watch", "triage", "implementation evidence", "execution"} {
 		if strings.Contains(body, forbidden) {
 			t.Errorf("portable instruction body contains forbidden agent-specific/extra artifact text %q", forbidden)
 		}

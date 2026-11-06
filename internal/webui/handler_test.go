@@ -110,8 +110,8 @@ func TestHandlerRendersAuthoritativeResponsiveProjectViewsAndEscapesHTML(t *test
 			t.Fatalf("page missing %q", required)
 		}
 	}
-	if !strings.Contains(body, `id="execution"`) || strings.Count(body, `id="run-dashboard"`) != 1 {
-		t.Fatal("queue page must retain one separate execution sidebar")
+	if strings.Contains(body, `id="execution"`) || strings.Contains(body, `id="run-dashboard"`) || strings.Contains(body, `id="right-panel"`) {
+		t.Fatal("queue page must not render the removed execution sidebar")
 	}
 	if strings.Contains(body, `<script>"unsafe"</script>`) || !strings.Contains(body, `&lt;script&gt;&#34;unsafe&#34;&lt;/script&gt;`) {
 		t.Fatalf("task title was not safely escaped: %s", body)
@@ -146,43 +146,15 @@ func TestHandlerRendersAuthoritativeResponsiveProjectViewsAndEscapesHTML(t *test
 	}
 }
 
-func TestHandlerUngroupedBrowsingNeverRetargetsExecution(t *testing.T) {
+func TestHandlerWorkspaceViewKeepsUngroupedBrowsingState(t *testing.T) {
 	fixture := newHandlerFixture(t, 1)
 	response := performRequest(fixture.handler, http.MethodGet, "/projects/project1/workspaces/1?group=n", "", nil)
 	if response.Code != http.StatusOK {
 		t.Fatalf("page status = %d", response.Code)
 	}
 	body := response.Body.String()
-	if !strings.Contains(body, `data-filter-group-ungrouped="true"`) || !strings.Contains(body, `id="workspace-groups"`) {
+	if !strings.Contains(body, `data-filter-group-ungrouped="true"`) || !strings.Contains(body, `id="workspace-path"`) || !strings.Contains(body, `class="workspace-path"`) {
 		t.Fatal("workspace queue lost its exact ungrouped browsing state")
-	}
-	form := scheduleFormMarkup(t, body, `action="/projects/project1/schedules" method="post" data-schedule`)
-	for _, forbidden := range []string{`name="group_scope"`, `name="group"`, `name="external_id"`, `disabled`} {
-		if strings.Contains(form, forbidden) {
-			t.Fatalf("browsing filter retargeted/disabled execution: %s", form)
-		}
-	}
-	if !strings.Contains(form, `name="workspace_id" value="1"`) || !strings.Contains(form, "Workspace group assignments") {
-		t.Fatal("execution lost explicit workspace assignment selection")
-	}
-}
-
-func TestRunViewPreservesFrozenFiltersAndInteractionCategories(t *testing.T) {
-	group, external := "frozen group", "frozen external"
-	for _, test := range []struct {
-		name, state, code, summary string
-		awaiting, review           bool
-	}{
-		{name: "input terminalization", state: "needs_attention", code: "codex_input_required", summary: "Codex is awaiting explicit input.", awaiting: true},
-		{name: "approval terminalization", state: "needs_attention", code: "codex_approval_review_required", summary: "Automatic approval review requires attention.", review: true},
-		{name: "active input", state: "awaiting_input", summary: "Codex is awaiting explicit input.", awaiting: true},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			view := makeRunView(storage.ExecutionRun{ID: 9, RunCapture: storage.RunCapture{ProjectID: 1, WorkspaceID: 2, PelletNumber: 3, Mode: "run_one", ExternalID: &external, Group: &group, Settings: storage.EffectiveRunSettings{Codex: storage.CodexRunSettings{Model: "model", ReasoningEffort: "high"}}}, ProjectCode: "project1", PelletPresent: true, RunProgress: storage.RunProgress{Phase: "implementation", State: test.state, Outcome: map[bool]string{true: "unknown", false: ""}[test.state != "awaiting_input"], ErrorCode: test.code, Summary: test.summary}})
-			if view.ExternalID != external || view.Group != group || view.Awaiting != test.awaiting || view.AutoReview != test.review {
-				t.Fatalf("run view = %#v", view)
-			}
-		})
 	}
 }
 
@@ -222,7 +194,7 @@ func TestHandlerTaskSortControlsPreserveFiltersDeepLinksAndDirection(t *testing.
 	if !strings.Contains(body, `data-fragment-kind="tasks" data-refresh-url="`+html.EscapeString(currentURL)+`"`) {
 		t.Fatal("live fragment lost its sorted filtered deep link")
 	}
-	clearURL := taskURL("project1", url.Values{"execution": {"1"}}, "", storage.WebPelletSort{Column: storage.WebPelletSortTitle, Direction: storage.WebPelletSortAscending})
+	clearURL := taskURL("project1", nil, "", storage.WebPelletSort{Column: storage.WebPelletSortTitle, Direction: storage.WebPelletSortAscending})
 	if !strings.Contains(body, `class="quiet-button" href="`+html.EscapeString(clearURL)+`"`) {
 		t.Fatal("clear-filter link lost sort state")
 	}
@@ -557,9 +529,8 @@ func TestHandlerProjectAndWorkspaceNavigationAreLiveFragments(t *testing.T) {
 	single := newHandlerFixture(t, 1)
 	headers.Set("Pellets-Target", "run-dashboard")
 	response = performRequest(single.handler, http.MethodGet, "/projects/project1/workspaces", "", headers)
-	body = response.Body.String()
-	if response.Code != http.StatusOK || !strings.Contains(body, `id="run-dashboard"`) || !strings.Contains(body, `data: selector #area-tabs`) || strings.Contains(body, "<!doctype html>") {
-		t.Fatalf("workspace strip fragment = %d %s", response.Code, body)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("removed run dashboard fragment = %d", response.Code)
 	}
 	headers.Set("Pellets-Target", "project-record")
 	response = performRequest(single.handler, http.MethodGet, "/projects/project1/workspaces", "", headers)
@@ -686,8 +657,8 @@ func TestProjectHierarchyAndWorkspaceRoutes(t *testing.T) {
 		if response.Code != http.StatusOK || !strings.Contains(body, `id="project-switcher"`) || !strings.Contains(body, `id="view-switcher"`) || !strings.Contains(body, `id="project-drawer"`) || !strings.Contains(body, `class="statusbar"`) {
 			t.Fatalf("missing Workbench shell on %s: %d", area, response.Code)
 		}
-		if strings.Count(body, `id="execution"`) != 1 || strings.Count(body, `id="run-dashboard"`) != 1 || strings.Contains(body, `id="workspace-strip"`) {
-			t.Fatalf("missing or duplicate execution area on %s", area)
+		if strings.Contains(body, `id="execution"`) || strings.Contains(body, `id="run-dashboard"`) || strings.Contains(body, `id="workspace-strip"`) {
+			t.Fatalf("removed execution area rendered on %s", area)
 		}
 	}
 	for _, path := range []string{"/projects/project1/workspaces/0", "/projects/project1/workspaces/bad", "/projects/project1/workspaces/2"} {
@@ -698,15 +669,15 @@ func TestProjectHierarchyAndWorkspaceRoutes(t *testing.T) {
 	path := "/projects/project1/workspaces/1"
 	response := performRequest(f.handler, http.MethodGet, path, "", nil)
 	body := response.Body.String()
-	for _, required := range []string{`data-schedule`, `id="tasks-area"`, `id="workspace-groups"`, `data-workspace="1"`} {
+	for _, required := range []string{`id="tasks-area"`, `id="workspace-path"`, `class="workspace-path"`, `<input type="hidden" name="workspace" value="1">`} {
 		if response.Code != http.StatusOK || !strings.Contains(body, required) {
 			t.Fatalf("workspace queue missing %s: %d", required, response.Code)
 		}
 	}
 	response = performRequest(f.handler, http.MethodGet, path, "", http.Header{"Datastar-Request": {"true"}, "Pellets-Target": {"live"}})
 	body = response.Body.String()
-	if strings.Count(body, "data: selector #run-dashboard\n") != 1 || !strings.Contains(body, `data-schedule`) || strings.Count(body, "data: selector #task-list\n") != 1 {
-		t.Fatal("workspace live refresh must include authoritative queue and execution exactly once")
+	if strings.Contains(body, "data: selector #run-dashboard\n") || strings.Count(body, "data: selector #workspace-path\n") != 1 || strings.Count(body, "data: selector #task-list\n") != 1 {
+		t.Fatal("workspace live refresh must include the authoritative queue and workspace path exactly once")
 	}
 }
 

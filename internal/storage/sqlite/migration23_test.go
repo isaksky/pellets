@@ -17,7 +17,7 @@ func TestCheckpointContextDigestMigrationPreservesLegacyReceipts(t *testing.T) {
 	mustExec(t, db, `INSERT INTO checkpoint_triage VALUES(1,7,2,'{"version":1,"status":"clean","summary":"clean","findings":[]}','review-thread','review-turn')`)
 	before := groupMigrationRows(t, db, `SELECT project_id,checkpoint_number,implementation_revision,review_result_json,review_thread_id,review_turn_id FROM checkpoint_triage`)
 	db.Close()
-	db, err = Open(ctx, path)
+	db, err = openWithMigrations(ctx, path, migrations[:23])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,5 +30,5 @@ func TestCheckpointContextDigestMigrationPreservesLegacyReceipts(t *testing.T) {
 	if err := db.QueryRow(`SELECT review_snapshot_sha256 FROM checkpoint_triage`).Scan(&digest); err != nil || digest != "" {
 		t.Fatalf("legacy receipt invented digest: %q %v", digest, err)
 	}
-	assertPragmaInt(t, db, "user_version", LatestSchemaVersion)
+	assertPragmaInt(t, db, "user_version", 23)
 }

@@ -4,14 +4,10 @@ const root = document.documentElement;
 const settings = JSON.parse(root.dataset.settings || '{}');
 const sides = [
   {name:'navigation', label:'Navigation sidebar width', selector:'#project-drawer', variable:'--rail', min:140, max:360},
-  {name:'execution', label:'Planning and execution sidebar width', selector:'#right-panel', variable:'--execution-width', min:280, max:720},
 ];
 let drag = null, frame = 0;
 function limit(side) {
-  const other = sides.find(item=>item!==side);
-  const panel = document.querySelector(other.selector);
-  const width = panel?.getClientRects().length ? panel.getBoundingClientRect().width : 0;
-  return Math.max(side.min, Math.min(side.max, innerWidth-width-240));
+  return Math.max(side.min, Math.min(side.max, innerWidth-240));
 }
 function setWidth(side, width) {
   const value = Math.round(Math.max(side.min, Math.min(limit(side), width)));

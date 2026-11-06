@@ -1,43 +1,26 @@
 # Checkpoints in the Workbench queue
 
 Reviews are full queue rows with an independent title/editor link, native
-**Review · N pellets** scope disclosure, explicit activity/result label and the
+**Review · N pellets** scope disclosure, explicit status label and the
 standard actions menu. Titles retain the saved text verbatim. The default is
-**Review selected changes**; follow-up creation belongs in supporting copy and
-outcomes, not a required title suffix.
+**Review selected changes**.
 
 The disclosure lists every explicit selected member by title, reference and
-current lifecycle status. It explains readiness failures and marks members not
-shown by the current filters, including workspace routing. A missing record
-retains its selected title/reference and has no replacement link. Scope is an
+current lifecycle status. It explains why a review is waiting and marks members
+not shown by the current filters. A purged member retains its selected
+title/reference, is labeled **Purged**, and has no replacement link. Scope is an
 explicit set, including overlaps and noncontiguous members. Queue order and
 filters never change it. There are no connecting brackets, scope lanes or layout
 indentation. Optional focus/hover highlighting identifies only exact visible
 members. Large scopes scroll in a keyboard-focusable panel bounded to 420px or
 55vh; expanding does not duplicate, nest or move actual queue records.
 
-Row labels separate **Ready**, **Evidence missing**,
-**Target unavailable**, **Waiting for N pellets** (unfinished targets), **Not running** (claimed
-without execution), **Preparing review**, **Reviewing**, **Checking findings**,
-**Finishing review**, and **Needs attention**. A persisted running attempt alone
-is insufficient: the foreground supervisor must own the exact attempt and the
-checkpoint must still be in progress. Interrupted/failed attempts and unfinished
-triage cannot appear successful. **Reviewed with no issues** requires a completed
-clean result; **Reviewed with N follow-ups** counts only permanent `valid`
-creation receipts, not existing coverage, duplicates, invalid, stylistic or
-already-fixed findings. A closed record without retained successful evidence is
-**Closed without review**. Deferred and removed reviews remain visible in
-**All states** and **Maybe later**, with their distinct lifecycle labels.
+Row labels are **Ready**, **Waiting for N pellets** (unfinished targets),
+**Reviewing** (claimed by a workspace), **Reviewed** (closed), **Deferred** and
+**Removed**. Deferred and removed reviews remain visible in **All states** and
+**Maybe later**, with their distinct lifecycle labels.
 
-The row disclosure reuses the inspector’s durable outcome, follow-up links and
-other finding dispositions. Each result names its generation and latest attempt;
-earlier generations remain available through the review details/history link.
-Reopening never inherits a prior generation’s success. Outcomes are loaded in
-two queries per batch of up to 100 exact identities in one read transaction,
-independent of the workspace’s recent-run limit. No review/triage write or model
-call is performed while browsing.
-
-The navigation count is the complete project’s active queue: ordinary pellets
+The navigation count is the complete project's active queue: ordinary pellets
 **and** reviews in open or in-progress state. The footer repeats that count as
 **N active in project**. **Queue results** (or **Workspace results**) reports the
 filtered composition as **N pellets · M reviews**, with the state filter visible
@@ -47,53 +30,21 @@ refresh bundle, never inferred from the currently visible DOM.
 
 Native disclosures, focus, ordinary review selection, bounded-panel scroll and
 editor drafts survive refreshes and display changes. Successful menu removal
-closes the menu, focuses Undo, and refreshes the row and counts together. Scope
-editing, reversible removal/restoration, historical evidence and the separate
-review/triage execution policy keep their existing domain contracts.
+closes the menu, focuses Undo, and refreshes the row and counts together.
 
-## Historical implementation requirements
+## Readiness and review work
 
-A review selects explicit pellet identities and reviews each target’s latest
-completed successful implementation. Its title, description, revision, and
-commits come from that execution. Later description or metadata edits do not
-require **Update scope** or **Save scope**. Targets must still exist, be closed,
-and retain successful implementation evidence. Selected membership and saved
-review generations are not rewritten by readiness checks.
+A checkpoint is ready when every selected target is closed. A target that was
+closed and later purged has reason `target_missing` and does not block
+readiness. Reopening, releasing, or deferring a target makes the checkpoint wait
+again. `pl next` and `pl start-next` skip waiting checkpoints for unrelated
+eligible work, and `pl start` refuses a waiting checkpoint.
 
-New review snapshots use version 2. Each `group_contexts` entry pairs a stable
-project ID, target number, and exact successful implementation run ID with that
-run's captured group context. The reviewer assesses the target's description and
-that historical Markdown alongside its exact commit, paths, and committed
-repository instructions. Different groups and revisions remain distinct, even
-when they share a name. Current group documents, checkpoint membership,
-scheduling filters, and queue adjacency never supply historical requirements or
-expand the selected target set.
-
-The dedicated reviewer and each independent finding assessor receive this same
-snapshot. Assessors distinguish the original requirements from current code,
-current repository instructions, and the active queue. The checkpoint's exact
-group and external ID still determine follow-up inheritance; implementation
-group context does not change it.
-
-A captured empty document, explicit ungrouped admission, and a legacy execution
-that predates context capture remain separate states. Version 1 review snapshots
-also predate this association and resume unchanged without backfilling context.
-Missing or corrupt required version 2 evidence requires attention. Group edits
-cannot change retained source. Renames and later task metadata changes do not
-block review of the completed implementation.
-
-The clean-result digest includes the captured context. Migration 23 also binds
-new triage receipts to a SHA-256 digest of the complete review snapshot. Explicit
-Resume preserves that snapshot, completed assessments, and permanent finding
-receipts, and retries only unfinished assessments. It never substitutes newer
-requirements or creates duplicate follow-ups. Existing snapshot and transport
-size limits remain enforced: oversized evidence requires attention and is never
-silently truncated.
-
-The workspace's Run details shows reviewed implementation context with each
-target and implementation run. Captured Markdown is escaped, read-only source in
-a disclosure. Identical snapshots share one displayed document with multiple
-target/run labels; different revisions retain separate documents.
+Pellets does not run the review. An agent claims a ready checkpoint like any
+other pellet, reviews the selected targets' commits against their descriptions
+and repository instructions, adds an ordinary follow-up pellet for each valid
+issue, and closes the checkpoint. See
+[ADR 0006](decisions/0006-remove-server-execution.md).
 
 ## Inserting a checkpoint
 
@@ -117,28 +68,20 @@ Saving requires the checkpoint's exact full-row version and the current version
 of every chosen target. An empty scope, a foreign project, a duplicate target,
 or another checkpoint is rejected atomically.
 
-A successful save starts a new checkpoint implementation generation. It first
-stores the superseded materialized scope and evidence in the immutable
+A successful save starts a new checkpoint generation. It first stores the
+superseded materialized scope in the immutable
 `review_checkpoint_scope_history` table, then captures the selected current
-target metadata in `review_checkpoint_targets`. This deliberate recapture also
-allows the user to accept revised implementation scope. Changing the scope
-does not move the checkpoint or alter other checkpoints that overlap it.
-
-Existing execution `checkpoint_scope_json`, review snapshots, outcomes, findings,
-and triage receipts are never rewritten. A previous attempt cannot resume or
-complete against the new generation. A fresh run must explicitly capture the
-new scope and satisfy normal readiness checks. The dialog lists earlier scope
-generations and their separate review outcomes; a reopened completed checkpoint
-retains its prior execution snapshot and result in this history.
+target metadata in `review_checkpoint_targets`. Changing the scope does not
+move the checkpoint or alter other checkpoints that overlap it. The dialog lists
+earlier scope generations.
 
 ## Removing and restoring
 
 Remove is a reversible defer for an open, unowned checkpoint. It records the
 neighboring active identities and original priority, preserves the old scope,
 then changes the status to `maybe_later`. It clears active priority and never
-sets a completion time or records a successful review. Owned checkpoints must
-be released first. Completed reviews must be deliberately reopened before
-removal; removal does not alter completed review history.
+sets a completion time. Owned checkpoints must be released first. Closed reviews
+must be deliberately reopened before removal.
 
 The checkpoint stays inspectable and appears in deferred work. Its dialog
 offers Undo removal / Restore checkpoint. Restore requires its current exact
@@ -149,17 +92,15 @@ or after its old priority, otherwise the queue tail. Restoration and any
 rebalance share one writer transaction. Concurrent edits make stale Undo fail
 without overwriting the edit.
 
-These operations advance normal lifecycle generations, so they cannot silently
-reuse a captured execution intent. A deliberate CLI `reopen` clears the removal
-marker and preserves the CLI's existing queue-tail behavior. Removal is never
-mapped to destructive purge. The prototype deletes an array entry; production
-retains the domain record and evidence instead.
+A deliberate CLI `reopen` clears the removal marker and preserves the CLI's
+existing queue-tail behavior. Removal is never mapped to destructive purge.
 
 ## Storage and HTTP boundaries
 
 Migration 17 adds `review_checkpoint_scope_history` and
-`review_checkpoint_removals`; existing target and execution tables retain their
-contract. The optional `storage.CheckpointWriter` capability exposes versioned
+`review_checkpoint_removals`. Migration 28 rebuilds `review_checkpoint_targets`
+without retained run evidence and recreates `review_checkpoint_readiness` from
+target status alone. The optional `storage.CheckpointWriter` capability exposes versioned
 scope/remove/restore operations independently of generic lifecycle operations.
 
 The browser posts to `/projects/CODE/checkpoints/REF/scope`, `/remove`, and
@@ -174,10 +115,8 @@ only presentation.
 five adjacent overlapping reviews, noncontiguous/hidden/deferred/purged members,
 large scopes, native keyboard controls, sorting, live drafts/selection/focus/scroll,
 and shared lifecycle counts. It captures all five themes at 1280, 1092, 800 and
-390px with both sidebars available. Run it in Chromium. The checkpoint browser
-suite uses the deterministic
-protocol peer to verify ready/idle/running, interrupted triage, Resume, clean and
-finding outcomes, and reopened generations. Neither suite uses a live model.
+390px with the sidebar available. Run it in Chromium. The checkpoint browser
+suite covers creation, readiness, scope editing, removal and restore.
 The gallery reuses the production row with local-only fixture actions. The parity
 suite checks the exact intentional removal of the bracket gutter and displacement
 from taller review rows while continuing to compare all original controls.

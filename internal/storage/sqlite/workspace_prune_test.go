@@ -42,27 +42,19 @@ func TestPruneWorkspaceIdentityAndReRegistration(t *testing.T) {
 		t.Fatalf("re-registration: %+v %v", p, err)
 	}
 }
-func TestPruneWorkspacePreservesRunHistoryAndBlocksOwnership(t *testing.T) {
+func TestPruneWorkspaceBlocksOwnership(t *testing.T) {
 	ctx := context.Background()
-	db, run, f := createTestRun(t)
-	w := f.main.Workspace
-	if reason, err := db.PruneWorkspace(ctx, w, false); err != nil || reason != "work_or_recovery_pending" {
-		t.Fatalf("active: %s %v", reason, err)
-	}
-	run = updateRun(t, db, run, storage.RunProgress{Phase: "implementation", State: "interrupted", Outcome: "cancelled"}, "")
+	f := newPelletRepositoryFixture(t)
 	q := f.open(t)
 	defer q.Close()
-	_, err := q.TransitionPellet(ctx, f.main, domain.PelletReference{ProjectCode: run.ProjectCode, Number: run.PelletNumber}, storage.PelletLifecycleRequest{Operation: storage.PelletRelease})
-	if err != nil {
-		t.Fatal(err)
+	db := &ProjectDatabase{db: q.db}
+	p := transitionReviewTest(t, q, f.linked, addOrdinary(t, q, f.main, "owned"), storage.PelletStart)
+	w := f.linked.Workspace
+	if reason, err := db.PruneWorkspace(ctx, w, false); err != nil || reason != "work_or_recovery_pending" {
+		t.Fatalf("owned: %s %v", reason, err)
 	}
-	// Explicitly released ownership leaves the stopped attempt as history.
-
+	transitionReviewTest(t, q, f.linked, p, storage.PelletRelease)
 	if reason, err := db.PruneWorkspace(ctx, w, false); err != nil || reason != "" {
-		t.Fatalf("settled: %s %v", reason, err)
-	}
-	saved, err := db.ReadExecutionRun(ctx, run.ID)
-	if err != nil || saved.WorkspaceID != w.ID || len(saved.Activity) == 0 {
-		t.Fatalf("history lost: %+v %v", saved, err)
+		t.Fatalf("released: %s %v", reason, err)
 	}
 }

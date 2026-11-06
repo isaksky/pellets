@@ -21,7 +21,7 @@ const cli = (...args) => JSON.parse(execFileSync(binary, ['--json', ...args], {c
   const third = cli('add', 'Third pellet', '--group', 'interface');
   const project = cli('project', 'show');
   server = spawn(binary, ['server', '--port', '0', '--no-open'], {cwd:fixture,
-    env:{...process.env, PELLETS_CODEX_EXECUTABLE:path.join(temp, 'unavailable')}});
+    env:process.env});
   const origin = await new Promise((resolve, reject) => {
     let out = ''; server.stdout.on('data', data => {out += data; if(out.includes('\n')) resolve(out.split('\n')[0].trim());});
     server.once('error', reject);
@@ -31,7 +31,7 @@ const cli = (...args) => JSON.parse(execFileSync(binary, ['--json', ...args], {c
   page.setDefaultTimeout(10000);
   const errors = []; page.on('pageerror', error => errors.push(error.message));
   const tasks = origin + '/projects/' + project.code + '/tasks';
-  const query = '?direction=desc&execution=1&group=v' + Buffer.from('interface').toString('base64url') + '&sort=title';
+  const query = '?direction=desc&group=v' + Buffer.from('interface').toString('base64url') + '&sort=title';
   await page.goto(tasks + query);
   const queueURL = page.url();
   const dialog = page.locator('#record-dialog');

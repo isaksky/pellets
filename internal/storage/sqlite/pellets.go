@@ -770,14 +770,6 @@ const startNextMaxAttempts = 2
 // though BEGIN IMMEDIATE normally prevents a competing writer from changing
 // the selected row before assignment.
 func (repository *PelletRepository) StartNextPellet(ctx context.Context, project storage.ResolvedProject, externalID, group *string) (storage.NextSelection, error) {
-	return repository.startNextPellet(ctx, project, externalID, group, nil)
-}
-
-func (repository *PelletRepository) SelectScheduledPellet(ctx context.Context, project storage.ResolvedProject, selection storage.ScheduleSelection) (storage.NextSelection, error) {
-	return repository.startNextPellet(ctx, project, selection.ExternalID, selection.Group, &selection)
-}
-
-func (repository *PelletRepository) startNextPellet(ctx context.Context, project storage.ResolvedProject, externalID, group *string, scheduled *storage.ScheduleSelection) (storage.NextSelection, error) {
 	if err := validatePelletProjectContext(project); err != nil {
 		return storage.NextSelection{}, err
 	}
@@ -806,52 +798,17 @@ func (repository *PelletRepository) startNextPellet(ctx context.Context, project
 	if err := ensureStoredProjectWorkspace(ctx, connection, project); err != nil {
 		return storage.NextSelection{}, err
 	}
-	var routing *storage.WorkspaceSelection
-	if scheduled != nil && scheduled.UseWorkspaceAssignments {
-		if scheduled.ResumePellet != nil && scheduled.SavedWorkspaceSelection != nil {
-			routing = scheduled.SavedWorkspaceSelection
-		} else {
-			config, err := readProjectRouting(ctx, connection, project.Project)
-			if err != nil {
-				return storage.NextSelection{}, err
-			}
-			routing = config.Selection(project.Workspace.ID)
-		}
-	}
-	attempts := startNextMaxAttempts
-	if scheduled != nil {
-		attempts = 1
-	}
-	for attempt := 0; attempt < attempts; attempt++ {
+	for attempt := 0; attempt < startNextMaxAttempts; attempt++ {
 		owned, err := loadWorkspaceInProgressPellet(ctx, connection, project)
 		if err == nil {
 			if err := requireCheckpointReady(owned); err != nil {
 				return storage.NextSelection{}, err
 			}
-			if scheduled != nil {
-				if scheduled.ResumePellet == nil || *scheduled.ResumePellet != owned.Reference.Number {
-					return storage.NextSelection{}, domain.NewError(domain.Conflict, "schedule_resume_required", "explicit Resume of the exact in-progress pellet is required", map[string]any{"pellet": owned.Reference.String()})
-				}
-				if !storage.MatchesSchedule(owned, externalID, group) {
-					return storage.NextSelection{}, domain.NewError(domain.Conflict, "schedule_filter_mismatch", "the in-progress pellet does not match the captured exact filters", nil)
-				}
-				if scheduled.Ready != nil {
-					ready, err := scheduled.Ready(ctx, owned)
-					if err != nil {
-						return storage.NextSelection{}, err
-					}
-					if !ready {
-						return storage.NextSelection{Reason: storage.NextNotReady}, nil
-					}
-				}
+			owned, err = loadPelletDetail(ctx, connection, project.Project.ID, owned.Reference.Number)
+			if err != nil {
+				return storage.NextSelection{}, pelletStorageError("read resumed pellet context", err)
 			}
-			if scheduled == nil {
-				owned, err = loadPelletDetail(ctx, connection, project.Project.ID, owned.Reference.Number)
-				if err != nil {
-					return storage.NextSelection{}, pelletStorageError("read resumed pellet context", err)
-				}
-			}
-			selection := storage.NextSelection{Reason: storage.NextResumeInProgress, Pellet: &owned, WorkspaceSelection: routing}
+			selection := storage.NextSelection{Reason: storage.NextResumeInProgress, Pellet: &owned}
 			if _, err := connection.ExecContext(ctx, "COMMIT"); err != nil {
 				return storage.NextSelection{}, pelletStorageError("commit start-next resume", err)
 			}
@@ -861,11 +818,8 @@ func (repository *PelletRepository) startNextPellet(ctx context.Context, project
 		if !errors.Is(err, sql.ErrNoRows) {
 			return storage.NextSelection{}, pelletStorageError("read current workspace pellet for start-next", err)
 		}
-		if scheduled != nil && scheduled.ResumePellet != nil {
-			return storage.NextSelection{}, domain.NewError(domain.Conflict, "schedule_resume_changed", "the exact pellet is no longer in progress in this workspace", nil)
-		}
 
-		candidate, err := loadNextRoutedOpenPellet(ctx, connection, project, externalID, group, routing)
+		candidate, err := loadNextOpenPellet(ctx, connection, project, externalID, group)
 		if errors.Is(err, sql.ErrNoRows) {
 			if _, err := connection.ExecContext(ctx, "COMMIT"); err != nil {
 				return storage.NextSelection{}, pelletStorageError("commit empty start-next", err)
@@ -875,15 +829,6 @@ func (repository *PelletRepository) startNextPellet(ctx context.Context, project
 		}
 		if err != nil {
 			return storage.NextSelection{}, pelletStorageError("select open pellet for start-next", err)
-		}
-		if scheduled != nil && scheduled.Ready != nil {
-			ready, err := scheduled.Ready(ctx, candidate)
-			if err != nil {
-				return storage.NextSelection{}, err
-			}
-			if !ready {
-				return storage.NextSelection{Reason: storage.NextNotReady}, nil
-			}
 		}
 
 		timestamp, err := captureJulianTimestamp(ctx, connection)
@@ -909,11 +854,7 @@ func (repository *PelletRepository) startNextPellet(ctx context.Context, project
 		if changed != 1 {
 			continue
 		}
-		load := loadPellet
-		if scheduled == nil {
-			load = loadPelletDetail
-		}
-		started, err := load(ctx, connection, project.Project.ID, candidate.Reference.Number)
+		started, err := loadPelletDetail(ctx, connection, project.Project.ID, candidate.Reference.Number)
 		if err != nil {
 			return storage.NextSelection{}, pelletStorageError("read started next pellet", err)
 		}
@@ -921,12 +862,9 @@ func (repository *PelletRepository) startNextPellet(ctx context.Context, project
 			return storage.NextSelection{}, pelletStorageError("commit start-next assignment", err)
 		}
 		committed = true
-		return storage.NextSelection{Reason: storage.NextOpen, Pellet: &started, WorkspaceSelection: routing}, nil
+		return storage.NextSelection{Reason: storage.NextOpen, Pellet: &started}, nil
 	}
 
-	if scheduled != nil {
-		return storage.NextSelection{}, domain.NewError(domain.Conflict, "schedule_selection_conflict", "the scheduled selection changed; no retry was attempted", map[string]any{"workspace_id": project.Workspace.ID})
-	}
 	return storage.NextSelection{}, domain.NewError(
 		domain.Conflict,
 		"start_next_conflict",
@@ -1013,9 +951,6 @@ func (repository *PelletRepository) transitionPellet(ctx context.Context, projec
 	if request.Expected != nil && storage.PelletVersion(before) != storage.PelletVersion(*request.Expected) {
 		return storage.PelletLifecycleResult{}, confirmationChanged()
 	}
-	if request.ExpectedImplementationRevision != nil && (before.ImplementationRevision != *request.ExpectedImplementationRevision || before.Status != domain.PelletInProgress || before.Workspace == nil || before.Workspace.ID != project.Workspace.ID) {
-		return storage.PelletLifecycleResult{}, domain.NewError(domain.Conflict, "implementation_ownership_changed", "the exact pellet's ownership or implementation revision changed", nil)
-	}
 
 	after, recovered, changed, err := applyPelletLifecycleTransition(ctx, connection, project, before, request)
 	if err != nil {
@@ -1068,11 +1003,6 @@ func applyPelletLifecycleTransition(
 ) (storage.Pellet, *storage.Workspace, bool, error) {
 	if request.Operation == storage.PelletStart || request.Operation == storage.PelletClose {
 		if err := requireCheckpointReady(pellet); err != nil {
-			return storage.Pellet{}, nil, false, err
-		}
-	}
-	if request.Operation == storage.PelletClose {
-		if err := validateCheckpointClose(ctx, query, pellet); err != nil {
 			return storage.Pellet{}, nil, false, err
 		}
 	}
@@ -1261,9 +1191,6 @@ func ensureStoredProjectWorkspace(ctx context.Context, query projectQuery, proje
 }
 
 func validatePelletLifecycleRequest(request storage.PelletLifecycleRequest) error {
-	if request.ExpectedImplementationRevision != nil && (*request.ExpectedImplementationRevision < 1 || request.Operation != storage.PelletClose || request.RecoveryWorkspaceID != nil) {
-		return domain.NewError(domain.Usage, "invalid_implementation_revision", "a positive implementation revision is only supported for an owned close", nil)
-	}
 	switch request.Operation {
 	case storage.PelletStart, storage.PelletRelease, storage.PelletClose, storage.PelletReopen, storage.PelletDefer:
 	default:
@@ -1749,7 +1676,7 @@ func scanPellet(scanner pelletScanner, extra ...any) (storage.Pellet, error) {
 			pellet.Checkpoint.Ready = false
 		}
 		for _, target := range pellet.Checkpoint.Targets {
-			if target.Reason != "ready" {
+			if target.Reason != "ready" && target.Reason != "target_missing" {
 				pellet.Checkpoint.Ready = false
 			}
 		}

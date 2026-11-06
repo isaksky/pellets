@@ -52,7 +52,7 @@ async function openMenu(page, selector) {
   const page = await browser.newPage({viewport: {width: 1280, height: 900}, hasTouch: true});
   page.setDefaultTimeout(10000);
   const errors = []; page.on('pageerror', e => errors.push(e.message));
-  const url = origin + '/projects/' + first.project + '/tasks?workspace=1';
+  const url = origin + '/projects/' + first.project + '/tasks';
   await page.goto(url);
   const artifacts = process.env.PELLETS_BROWSER_ARTIFACTS || temporary;
   fs.mkdirSync(artifacts, {recursive: true});
@@ -84,56 +84,45 @@ async function openMenu(page, selector) {
       await screenshot(`${theme}-${width}-queue`);
       const reviewCeiling = 116 + (width === 601 ? geometry.scopeLineHeight : 0);
       check(geometry.rowHeight === 37 && geometry.reviewHeight <= reviewCeiling, 'Compact list rows: ' + JSON.stringify(geometry));
-      for (const selector of ['#project-switcher', '#view-switcher', '#assignment-popover', '#assignment-remaining', '.checkpoint-row .row-menu', '.pellet-row .row-menu']) {
+      for (const selector of ['#project-switcher', '#view-switcher', '.checkpoint-row .row-menu', '.pellet-row .row-menu']) {
         const menu = await openMenu(page, selector);
         const panel = menu.locator(':scope > :not(summary)').first();
         const rect = await panel.boundingBox();
         check(rect.x >= 7 && rect.x + rect.width <= width - 7, `${selector} fits width ${width}: ${JSON.stringify(rect)}`);
         const last = panel.locator('button:not(.select-trigger),a').last();
         if (await last.count()) await reachable(last, `${selector} last action at ${width}`);
-        if (selector === '#assignment-popover') {
-          const sizes = await panel.locator('input[type=checkbox]').evaluateAll(inputs => inputs.map(e=>e.getBoundingClientRect().width));
-          check(sizes.every(n=>n>=13), 'Long labels must not shrink checkboxes: ' + sizes);
-          check(await panel.evaluate(e=>e.scrollWidth<=e.clientWidth+1), 'Assignment labels fit');
-          await screenshot(`${theme}-${width}-assignment`);
-        }
         await menu.locator('summary').focus(); await page.keyboard.press('Escape');
         check(!(await menu.evaluate(e => e.open)), 'Escape closes native menu');
       }
-      if (!await page.locator('#right-panel').isVisible()) await page.locator('#toggle-execution').click();
-      await page.locator('#plan-tab').click(); await page.locator('#plan-message').waitFor();
-      await page.locator('#plan-message').fill('Preserve this spacing audit draft');
-      await reachable(page.locator('.plan-send'), 'Planning send is reachable');
-      const insets = await page.locator('#plan-model-trigger').evaluate(e=>{const s=getComputedStyle(e);return [parseFloat(s.paddingLeft),parseFloat(s.paddingRight)];});
-      check(insets.every(n=>n>=6), 'Inline selectors have visible background insets');
-      await screenshot(`${theme}-${width}-planner`);
-      await page.locator('#execution-tab').click();
-      console.log(`PASS ${theme}/${width}: navigation, compact rows, menus, checkbox and selector insets, composer`);
+      console.log(`PASS ${theme}/${width}: navigation, compact rows, menus`);
     }
   }
   // Nested picker dismissal, live refresh, dirty values, and keyboard focus.
   await page.setViewportSize({width: 678, height: 900});
-  const assignment = await openMenu(page, '#assignment-popover');
-  const field = assignment.locator('[name=new_group]');
-  await field.fill('Unsubmitted group draft'); await field.focus();
+  await page.locator('.pellet-create > summary').click();
+  const field = page.locator('[data-pellet-create] [name=title]');
+  await field.fill('Unsubmitted pellet draft'); await field.focus();
   await page.evaluate(() => document.dispatchEvent(new CustomEvent('pellets-refresh')));
   await frame(page);
-  check(await field.inputValue() === 'Unsubmitted group draft', 'Refresh preserves assignment draft');
-  await assignment.locator('.select-trigger').click();
+  check(await field.inputValue() === 'Unsubmitted pellet draft', 'Refresh preserves creation draft');
   await page.keyboard.press('Escape');
-  check(await assignment.evaluate(e=>e.open), 'Nested Escape preserves outer assignment');
+  const filters = await openMenu(page, '#queue-filters');
+  const statusTrigger = filters.locator('.select-trigger').first();
+  await statusTrigger.click();
   await page.keyboard.press('Escape');
-  check(await page.locator('#assignment-popover > summary').evaluate(e=>e===document.activeElement), 'Escape restores assignment focus');
+  check(await filters.evaluate(e=>e.open), 'Nested Escape preserves the outer Filters panel');
+  await page.keyboard.press('Escape');
+  check(await page.locator('#queue-filters > summary').evaluate(e=>e===document.activeElement), 'Escape restores Filters focus');
   await page.locator('#project-record > summary').click();
   await page.waitForFunction(() => document.querySelector('#project-record').open);
   await screenshot('settings');
-  await reachable(page.locator('#project-record button[type=submit]').last(), 'Settings save is reachable');
+  await reachable(page.locator('#project-record .project-worktree-records article').last(), 'Settings worktree records are reachable');
   await page.locator('#project-record > summary').click();
   await page.locator('.task-title').first().click();
   await page.locator('#record-dialog[open]').waitFor();
   check(await page.locator('#record-dialog input[name=title]').inputValue() === title, 'Full row title is accessible in editor');
   await screenshot('record'); await page.keyboard.press('Escape');
-  await page.goto(origin + '/projects/' + first.project + '/groups?workspace=1');
+  await page.goto(origin + '/projects/' + first.project + '/groups');
   await screenshot('groups');
   check(await page.locator('#main').evaluate(e=>e.scrollWidth<=e.clientWidth+1), 'Long group cards fit narrow panes');
   await page.goto(url);

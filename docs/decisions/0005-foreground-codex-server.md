@@ -1,6 +1,6 @@
 # ADR 0005: Foreground server and optional Codex supervision
 
-- Status: Accepted
+- Status: Accepted; Codex supervision superseded by [ADR 0006](0006-remove-server-execution.md)
 - Date: 2026-09-09
 
 > This record supersedes ADR 0001 only where it rejected a local server or

@@ -28,7 +28,7 @@ func TestQueueMoveKeepsBrowsingContextAndReportsConflictsBesideQueue(t *testing.
 		t.Fatal(err)
 	}
 	path := "/projects/project1/pellets/" + review.Reference.String() + "/move"
-	returnTo := "/projects/project1/tasks/" + a.Reference.String() + "?direction=asc&execution=1&sort=priority&workspace=1"
+	returnTo := "/projects/project1/tasks/" + a.Reference.String() + "?direction=asc&sort=priority&status=active"
 	form := url.Values{"_csrf": {testCSRF}, "mode": {"queue"}, "return_to": {returnTo}, "version": {storage.PelletVersion(review)}, "target": {a.Reference.String()}, "target_version": {storage.PelletVersion(a)}, "direction": {"before"}}
 	post := func() string {
 		response := performRequest(f.handler, http.MethodPost, path, form.Encode(), http.Header{

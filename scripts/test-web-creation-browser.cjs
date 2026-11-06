@@ -27,14 +27,13 @@ async function reachable(locator) {
   fs.mkdirSync(fixture); fs.mkdirSync(artifacts,{recursive:true});
   execFileSync('git',['init','-q'],{cwd:fixture});cli('init-db');cli('list');
   const project=cli('project','show');
-  server=spawn(binary,['server','--port','0','--no-open'],{cwd:fixture,env:{...process.env,PELLETS_CODEX_EXECUTABLE:path.join(temp,'unavailable')}});
+  server=spawn(binary,['server','--port','0','--no-open'],{cwd:fixture,env:process.env});
   const origin=await new Promise((resolve,reject)=>{
     let out='';server.stdout.on('data',d=>{out+=d;if(out.includes('\n'))resolve(out.split('\n')[0].trim());});server.once('error',reject);
   });
   browser=await chromium.launch({headless:true});
   page=await browser.newPage({viewport:{width:1280,height:720}});page.setDefaultTimeout(10000);
   const errors=[];page.on('pageerror',e=>errors.push(e.message));
-  await page.route('**/models',route=>route.fulfill({json:{models:[{id:'model-a',name:'Model A',efforts:['medium','high']}],refreshing:false,stale:false}}));
   const tasks=origin+'/projects/'+project.code+'/tasks';
   await page.goto(tasks);
   const disclosure=page.locator('.pellet-create'), opener=disclosure.locator(':scope > summary');
@@ -79,8 +78,8 @@ async function reachable(locator) {
   const expandedHeight=await description.evaluate(el=>el.getBoundingClientRect().height);
   assert.ok(expandedHeight>compactHeight,'Expand gives the description more room');
   await options.locator('summary').click();await form.locator('[name=group]').fill('Creation audit');await form.locator('[name=external_id]').fill('audit:two');
-  await form.getByRole('combobox',{name:'Execution model',exact:true}).click();await page.getByRole('option',{name:'Model A',exact:true}).click();
-  await form.getByRole('combobox',{name:'Reasoning effort',exact:true}).click();await page.getByRole('option',{name:'high',exact:true}).click();
+  await form.getByRole('textbox',{name:'Model',exact:true}).fill('model-a');
+  await form.getByRole('textbox',{name:'Reasoning effort',exact:true}).fill('high');
   await page.keyboard.press('Escape');assert.equal(await options.evaluate(el=>el.open),false);assert.equal(await disclosure.evaluate(el=>el.open),true);
   await page.keyboard.press('Escape');assert.equal(await disclosure.evaluate(el=>el.open),false);
   await open();assert.equal(await title.inputValue(),'Second browser pellet');assert.equal(await description.inputValue(),markdown);
@@ -112,9 +111,9 @@ async function reachable(locator) {
   assert.equal(await disclosure.evaluate(el=>el.open),true);assert.equal(await title.inputValue(),'Newer unsent draft');assert.equal(await form.locator('[name=request_id]').inputValue(),'');
   assert.ok(cli('list').some(p=>p.title==='Submitted draft'));assert.ok(!cli('list').some(p=>p.title==='Newer unsent draft'));
   // Creating outside a filter remains in that scope and explains the missing row.
-  await page.goto(tasks+'?q=unmatched&sort=title&direction=desc&workspace=1&execution=1');await open();await title.fill('Hidden created pellet');await submit.click();
+  await page.goto(tasks+'?q=unmatched&sort=title&direction=desc');await open();await title.fill('Hidden created pellet');await submit.click();
   await until(()=>disclosure.evaluate(el=>!el.open));assert.match(await page.locator('#pellet-created').innerText(),/Hidden by the current filters/);
-  for(const [k,v] of Object.entries({q:'unmatched',sort:'title',direction:'desc',workspace:'1',execution:'1'}))assert.equal(new URL(page.url()).searchParams.get(k),v);
+  for(const [k,v] of Object.entries({q:'unmatched',sort:'title',direction:'desc'}))assert.equal(new URL(page.url()).searchParams.get(k),v);
   assert.equal(await page.locator('#record-dialog').evaluate(el=>el.open),false);
   await page.locator('#search').fill('');
   await until(()=>page.locator('#pellet-created').getAttribute('class').then(value=>value.includes('visually-hidden')),'filter notice should follow current row visibility');
@@ -132,9 +131,9 @@ async function reachable(locator) {
       assert.equal(await form.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true,'horizontal form overflow');
       const bounds=await form.boundingBox();assert.ok(bounds.x>=0 && bounds.x+bounds.width<=width+1 && bounds.y+bounds.height<=height,'form outside viewport');
       await options.locator('summary').click();assert.equal(await reachable(submit),true,'options obscured submit');
-      await form.getByRole('combobox',{name:'Execution model',exact:true}).click();await page.keyboard.press('Escape');
-      assert.equal(await options.evaluate(el=>el.open),true,'nested select Escape collapsed options');
-      await page.keyboard.press('Escape');assert.equal(await options.evaluate(el=>el.open),false);
+      await form.getByRole('textbox',{name:'Model',exact:true}).focus();
+      await page.keyboard.press('Escape');assert.equal(await options.evaluate(el=>el.open),false,'Escape in options closes only the options');
+      assert.equal(await disclosure.evaluate(el=>el.open),true,'Escape in options kept the create form open');
       await page.screenshot({path:path.join(artifacts,`${engine}-${theme}-${width}x${height}.png`)});
       await page.keyboard.press('Escape');await open();assert.equal(await title.inputValue(),'Layout check');
     }

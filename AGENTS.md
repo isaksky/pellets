@@ -22,11 +22,8 @@ as user-owned. Development, testing, and UI verification must run independently.
   temporary binary's `--json init-db` there before any project command or server.
   A nested directory, `--project`, or linked worktree does not isolate a database;
   worktrees share the Git database binding. Verify any reused fixture resolves
-  to its own database before use. Never run mutation tests, migrations, execution,
+  to its own database before use. Never run mutation tests, migrations,
   recovery, or cleanup against the user's database or `.pellets` files.
-- Use the deterministic Codex test peer for execution tests. For a preview that
-  does not need execution, set `PELLETS_CODEX_EXECUTABLE` to a nonexistent path
-  inside its fixture to prevent background discovery of the user's runtime.
 
 A request to implement or test a change does not authorize changing the running
 instance. Only an explicit user request targeting that instance can do so.

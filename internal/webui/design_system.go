@@ -72,7 +72,6 @@ func designSystemFixtures() designSystemData {
 	checkpoint.SelectedPellet.ReviewStatus = "Waiting for 1 pellet"
 	checkpoint.SelectedPellet.ReviewHelp = "Expand the scope for each target’s readiness and blocking reason."
 	checkpoint.SelectedPellet.ScopeTargets = []checkpointTargetView{{Reference: "demo-42", Title: pellet.Title, Status: "Open", Reason: "Waiting for completion", URL: "#dialogs"}}
-	checkpoint.SelectedPellet.CheckpointOutcome = makeCheckpointOutcomeView(storage.CheckpointOutcome{ImplementationRevision: 1, Status: "pending", Triage: "not_started"}, "demo", nil, storage.WebPelletSort{})
 	conflict := page
 	conflict.Conflict = &conflictView{Current: "Title: Make everyday work feel simple", Draft: map[string]string{"title": "An earlier draft of this title"}}
 	return designSystemData{UIRevision: uiRevision, Tokens: []string{"bg", "pane", "lift", "line", "ink", "muted", "accent", "green", "amber", "red", "blue", "purple"}, Pellet: page, Memory: memory, Checkpoint: checkpoint, Conflict: conflict}

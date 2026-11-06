@@ -202,7 +202,7 @@ func TestGroupConcurrentCreationAndOptimisticWriters(t *testing.T) {
 	}
 }
 
-func TestGroupRenamePreservesMembershipRoutingAndEmptyGroups(t *testing.T) {
+func TestGroupRenamePreservesMembershipAndEmptyGroups(t *testing.T) {
 	t.Parallel()
 	f, q, r := groupFixture(t)
 	ctx := context.Background()
@@ -211,11 +211,6 @@ func TestGroupRenamePreservesMembershipRoutingAndEmptyGroups(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer reader.Close()
-	writer, err := OpenWebWriter(ctx, f.path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer writer.Close()
 	name := " old Ω "
 	g := mustGroup(t, r, f.main.Project, name)
 	g, err = r.EditGroupContext(ctx, f.main.Project, g.ID, g.Revision, "# Durable context")
@@ -242,19 +237,6 @@ func TestGroupRenamePreservesMembershipRoutingAndEmptyGroups(t *testing.T) {
 		}
 		members = append(members, p)
 	}
-	routing, err := reader.ReadProjectRouting(ctx, f.main.Project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	routing, err = writer.SaveWorkspaceAssignment(ctx, f.main.Project, f.linked.Workspace.ID, routing.Version, storage.WorkspaceAssignment{Mode: "explicit", Groups: []string{name, "routing-only"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	routing, err = writer.SetGroupAssignments(ctx, f.main.Project, routing.Version, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	oldRouting := routing
 	renamed, err := r.RenameGroup(ctx, f.main.Project, g.ID, g.Revision, "new Ω")
 	if err != nil || renamed.ID != g.ID || renamed.Context != g.Context || renamed.Revision != g.Revision+1 || renamed.CreatedAt != g.CreatedAt {
 		t.Fatalf("rename: %+v %v", renamed, err)
@@ -269,20 +251,11 @@ func TestGroupRenamePreservesMembershipRoutingAndEmptyGroups(t *testing.T) {
 	if err != nil || unchanged.Name != name {
 		t.Fatalf("foreign: %+v %v", unchanged, err)
 	}
-	routing, err = reader.ReadProjectRouting(ctx, f.main.Project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if routing.Enabled || routing.Version == oldRouting.Version || !reflect.DeepEqual(routing.Assignment(f.linked.Workspace.ID).Groups, []string{"new Ω", "routing-only"}) {
-		t.Fatalf("routing: %+v", routing)
-	}
-	_, err = writer.SaveWorkspaceAssignment(ctx, f.main.Project, f.linked.Workspace.ID, oldRouting.Version, oldRouting.Assignment(f.linked.Workspace.ID))
-	assertDomainErrorCode(t, err, "workspace_assignment_conflict")
 	collision := mustGroup(t, r, f.main.Project, "collision")
 	_, err = r.RenameGroup(ctx, f.main.Project, g.ID, renamed.Revision, collision.Name)
 	assertDomainErrorCode(t, err, "group_name_conflict")
-	_, err = r.RenameGroup(ctx, f.main.Project, g.ID, renamed.Revision, strings.Repeat("x", 4097))
-	assertDomainErrorCode(t, err, "invalid_workspace_assignment")
+	_, err = r.RenameGroup(ctx, f.main.Project, g.ID, renamed.Revision, "")
+	assertDomainErrorCode(t, err, "invalid_group_name")
 	got, err := r.ReadGroup(ctx, f.main.Project, g.ID)
 	if err != nil || !reflect.DeepEqual(got, renamed) {
 		t.Fatalf("failed rename wrote state: %+v %v", got, err)
@@ -322,19 +295,28 @@ func TestGroupRenamePreservesMembershipRoutingAndEmptyGroups(t *testing.T) {
 			names = append(names, *n)
 		}
 	}
-	if !reflect.DeepEqual(names, []string{"collision", "new Ω", "routing-only"}) {
+	if !reflect.DeepEqual(names, []string{"collision", "new Ω"}) {
 		t.Fatalf("web groups: %q", names)
 	}
 	assertQueryInt(t, q.db, "SELECT COUNT(*) FROM pragma_foreign_key_check", 0)
 }
 
-func TestGroupRenamePreservesDraftAndAddReplayNames(t *testing.T) {
+func TestGroupRenamePreservesAddReplayNames(t *testing.T) {
 	t.Parallel()
-	f, reader, writer := planningFixture(t)
+	f, _, _ := groupFixture(t)
 	ctx := context.Background()
+	reader, err := OpenWebReader(ctx, f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	writer, err := OpenWebWriter(ctx, f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
 	groups := &GroupRepository{db: writer.db}
 	g := mustGroup(t, groups, f.main.Project, " exact\ngroup ")
-	chat := createPlanningTestChat(t, writer, f.main.Project, "legacy-draft", samplePlanningState())
 	request := "group-request"
 	original, err := writer.CreateWebPellet(ctx, f.main.Project, storage.NewPellet{Title: "replayed", Group: &g.Name, RequestID: &request})
 	if err != nil {
@@ -349,35 +331,22 @@ func TestGroupRenamePreservesDraftAndAddReplayNames(t *testing.T) {
 		t.Fatalf("replay was rewritten: %+v %v", replay, err)
 	}
 	assertQueryInt(t, writer.db, "SELECT count(*) FROM groups", 1)
-	saved, err := reader.ReadPlanningChat(ctx, f.main.Project, chat.ID)
-	if err != nil || !reflect.DeepEqual(saved, chat) {
-		t.Fatalf("draft changed: %+v %v", saved, err)
-	}
-	created, err := writer.CreatePlanningPellets(ctx, f.main.Project, chat.ID, chat.Version, []string{"first"})
-	if err != nil || len(created.Pellets) != 1 || *created.Pellets[0].Group != g.Name || created.Pellets[0].GroupID == nil || *created.Pellets[0].GroupID == renamed.ID {
-		t.Fatalf("draft lost its exact intended name: %+v %v", created, err)
-	}
 	current, err := reader.ReadWebPellet(ctx, f.main.Project, original.Reference)
 	if err != nil || *current.Group != renamed.Name || *current.GroupID != g.ID {
 		t.Fatalf("live member: %+v %v", current, err)
 	}
 }
 
-func TestGroupRenameRetainsExecutionAndCheckpointEvidence(t *testing.T) {
+func TestGroupRenameRetainsCheckpointScope(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	f, q, groups := groupFixture(t)
-	db, err := OpenProjectDatabase(ctx, f.path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
 	g := mustGroup(t, groups, f.main.Project, "captured")
 	target, err := q.CreatePellet(ctx, f.main, storage.NewPellet{Title: "target", Group: &g.Name})
 	if err != nil {
 		t.Fatal(err)
 	}
-	completeReviewTarget(t, q, db, f.main, target)
+	completeReviewTarget(t, q, f.main, target)
 	checkpoint := addReview(t, q, f.main, target)
 	if !checkpoint.Checkpoint.Ready {
 		t.Fatal("test checkpoint not ready")
@@ -387,35 +356,18 @@ func TestGroupRenameRetainsExecutionAndCheckpointEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	member = transitionReviewTest(t, q, f.main, member, storage.PelletStart)
-	capture := runCapture(f.main.Project.ID, f.main.Workspace.ID, member.Reference.Number)
-	capture.Group = &g.Name
-	capture.WorkspaceSelection = &storage.WorkspaceSelection{Enabled: true, Mode: "explicit", Groups: []string{g.Name}}
-	run, err := db.CreateExecutionRun(ctx, capture)
-	if err != nil {
-		t.Fatal(err)
-	}
-	historical := groupMigrationRows(t, q.db, "SELECT * FROM execution_runs ORDER BY run_id")
 	checkpointHistory := groupMigrationRows(t, q.db, "SELECT * FROM review_checkpoint_targets")
 	renamed, err := groups.RenameGroup(ctx, f.main.Project, g.ID, g.Revision, "renamed")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if groupMigrationRows(t, q.db, "SELECT * FROM execution_runs ORDER BY run_id") != historical || groupMigrationRows(t, q.db, "SELECT * FROM review_checkpoint_targets") != checkpointHistory {
-		t.Fatal("rename rewrote immutable evidence")
+	if groupMigrationRows(t, q.db, "SELECT * FROM review_checkpoint_targets") != checkpointHistory {
+		t.Fatal("rename rewrote immutable checkpoint scope")
 	}
 	current, err := q.ReadPellet(ctx, f.main, checkpoint.Reference)
 	if err != nil || !current.Checkpoint.Ready || current.Checkpoint.Targets[0].Reason != "ready" || *current.Checkpoint.Targets[0].Group != g.Name {
 		t.Fatalf("checkpoint silently retargeted: %+v %v", current, err)
 	}
-	assertQueryInt(t, q.db, `SELECT COUNT(*) FROM execution_changes WHERE json_extract(old_json,'$.group')='captured' AND json_extract(new_json,'$.group')='renamed'`, 1)
-	_, err = q.TransitionPellet(ctx, f.main, member.Reference, storage.PelletLifecycleRequest{Operation: storage.PelletClose, ExpectedImplementationRevision: &member.ImplementationRevision})
-	if err == nil {
-		t.Fatal("stale active implementation finalized after rename")
-	}
-	run = updateRun(t, db, run, storage.RunProgress{Phase: "implementation", State: "needs_attention", Outcome: "failed"}, "")
-	capture.ResumeFrom = &run.ID
-	_, err = db.CreateExecutionRun(ctx, capture)
-	assertDomainErrorCode(t, err, "invalid_execution_run")
 	// Editing shared context is independent of a pellet's original task scope.
 	before, err := q.ReadPellet(ctx, f.main, member.Reference)
 	if err != nil {
@@ -435,21 +387,10 @@ func TestGroupRenameRetainsExecutionAndCheckpointEvidence(t *testing.T) {
 	}
 }
 
-func TestGroupCheckpointFollowupAndLastMemberPurge(t *testing.T) {
-	finding := triageFinding(1)
-	f, q, db, run := triageFixture(t, []storage.ReviewFinding{finding})
+func TestGroupLastMemberPurgeKeepsContext(t *testing.T) {
+	t.Parallel()
+	f, q, groups := groupFixture(t)
 	ctx := context.Background()
-	groups := &GroupRepository{db: q.db}
-	g := mustGroup(t, groups, f.main.Project, "Group/Exact")
-	g, err := groups.EditGroupContext(ctx, f.main.Project, g.ID, g.Revision, "context for followups")
-	if err != nil {
-		t.Fatal(err)
-	}
-	receipt := reconcileFinding(t, db, run, validAssessment(finding))
-	p, err := q.ReadPellet(ctx, f.main, domain.PelletReference{ProjectCode: f.main.Project.Code, Number: receipt.PelletNumber})
-	if err != nil || p.GroupID == nil || *p.GroupID != g.ID {
-		t.Fatalf("followup lost group relation: %+v %v", p, err)
-	}
 	loneName := "last member"
 	last, err := q.CreatePellet(ctx, f.linked, storage.NewPellet{Title: "last", Group: &loneName})
 	if err != nil {

@@ -12,8 +12,8 @@ first control reported.
 ## Establish the existing behavior
 
 Read the adoption and deviations table and relevant APIs in
-[Web components](web-components.md). For navigation, dialogs, planning, or
-execution flows, also read the relevant sections of
+[Web components](web-components.md). For navigation, dialogs, or review
+checkpoint flows, also read the relevant sections of
 [Workbench browser interface](workbench-ui.md).
 
 Inspect the affected production templates, styles, and handlers, and reproduce
@@ -71,7 +71,7 @@ avoid mirrored value state or alternate serialization. Retain the native picker
 where the existing control uses one.
 
 Components own presentation behavior. They do not submit application requests,
-persist preferences, or decide project, workspace, or execution state. Preserve
+persist preferences, or decide project, workspace, or queue state. Preserve
 the application's conflict checks and explicit-action boundaries.
 
 Connection, disconnection, replacement, and streamed updates must not duplicate

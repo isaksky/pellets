@@ -2,10 +2,7 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"pellets/internal/codex"
-
 	"pellets/internal/domain"
 	"pellets/internal/storage"
 )
@@ -14,134 +11,10 @@ import (
 // tool. Reader and writer lifetimes are server-scoped, but every returned row
 // is fully materialized before this layer hands it to HTTP rendering.
 type WebApplication struct {
-	ModelCatalog     *ModelCatalogService
-	Reader           storage.WebReader
-	Writer           storage.WebWriter
-	Current          *storage.ResolvedProject
-	Executions       *ExecutionSupervisor
-	Scheduler        *Scheduler
-	Database         Database
-	PlanningGenerate func(context.Context, codex.PlanningOptions) (codex.PlanningReply, error)
-}
-
-// WorkspaceRuns is a durable read used by the server-rendered activity view.
-// It never contacts Codex and is intentionally unavailable on lightweight
-// reader-only test/application instances.
-func (application *WebApplication) WorkspaceRuns(ctx context.Context, workspaceID int64) ([]storage.ExecutionRun, error) {
-	if application.Executions == nil || application.Database.Path == "" {
-		return nil, nil
-	}
-	return application.Executions.ListWorkspaceRuns(ctx, application.Database, workspaceID, 8)
-}
-
-// LatestProjectRuns loads only the run displayed for each workspace, using the
-// server's query-only reader rather than opening the execution writer per workspace.
-func (application *WebApplication) LatestProjectRuns(ctx context.Context, projectID int64) (map[int64]storage.ExecutionRun, error) {
-	if application.Executions == nil || application.Database.Path == "" {
-		return nil, nil
-	}
-	return application.Reader.LatestWebProjectRuns(ctx, projectID)
-}
-
-// StartSchedule resolves only an explicitly chosen already registered workspace.
-// It never uses Current as an implicit execution target or registers a worktree.
-func (application *WebApplication) StartSchedule(ctx context.Context, project storage.Project, workspaceID int64, request ScheduleRequest) (*ScheduleHandle, error) {
-	if application.Scheduler == nil {
-		return nil, scheduleError("scheduler_unavailable", "foreground scheduling is unavailable")
-	}
-	summary, err := application.Project(ctx, project.Code)
-	if err != nil {
-		return nil, err
-	}
-	for _, workspace := range summary.Project.Workspaces {
-		if workspace.ID == workspaceID {
-			request.Selected = storage.ResolvedProject{Project: summary.Project, Workspace: workspace}
-			request.UseWorkspaceAssignments, request.SavedWorkspaceSelection = true, nil
-			if request.PreflightReceipt != "" {
-				if application.Executions == nil || request.ResumePellet == nil || request.ResumeFrom != nil || request.Group != nil || request.ExternalID != nil {
-					return nil, preflightRecoveryRequired()
-				}
-				pellet, err := application.Pellet(ctx, summary.Project, domain.PelletReference{ProjectCode: summary.Project.Code, Number: *request.ResumePellet})
-				if err != nil {
-					return nil, err
-				}
-				receipt, err := application.Executions.PreflightRecovery(ctx, application.Database, request.Selected, pellet)
-				if err != nil {
-					return nil, err
-				}
-				if receipt == nil || receipt.Token() != request.PreflightReceipt {
-					return nil, preflightRecoveryRequired()
-				}
-				// Restore exact bytes from the server-side receipt. HTML inputs
-				// cannot round-trip CR/LF in otherwise valid opaque filters.
-				// Admission checks the token again under the execution lock.
-				request.Group, request.ExternalID = copyScheduleFilter(receipt.Group), copyScheduleFilter(receipt.ExternalID)
-				request.UseWorkspaceAssignments = receipt.WorkspaceSelection != ""
-				if receipt.WorkspaceSelection != "" {
-					if err := json.Unmarshal([]byte(receipt.WorkspaceSelection), &request.SavedWorkspaceSelection); err != nil {
-						return nil, preflightRecoveryRequired()
-					}
-				}
-			}
-			if request.ResumeFrom != nil {
-				if application.Executions == nil || application.Database.Path == "" || request.ResumePellet == nil {
-					return nil, scheduleError("resume_unavailable", "the exact durable attempt is unavailable for Resume")
-				}
-				previous, err := application.Executions.ReadRun(ctx, application.Database, *request.ResumeFrom)
-				if err != nil {
-					return nil, err
-				}
-				if previous.ProjectID != summary.Project.ID || previous.WorkspaceID != workspace.ID || previous.PelletNumber != *request.ResumePellet {
-					return nil, storage.ExecutionRunConflict(previous.ID)
-				}
-				// Resume is bound to the filters captured by the prior attempt, not
-				// mutable page controls or a browser-supplied payload. This prevents
-				// a metadata change from widening a resumed selection.
-				request.ExternalID = copyScheduleFilter(previous.ExternalID)
-				request.Group = copyScheduleFilter(previous.Group)
-				request.UseWorkspaceAssignments, request.SavedWorkspaceSelection = previous.WorkspaceSelection != nil, previous.WorkspaceSelection
-			}
-			if request.InteractiveAdmission {
-				if err := application.Scheduler.CheckAdmission(ctx, request); err != nil {
-					return nil, err
-				}
-			}
-			return application.Scheduler.Start(ctx, request)
-		}
-	}
-	return nil, scheduleError("schedule_workspace_unavailable", "choose an existing workspace in this project")
-}
-
-// SubmitRunInteraction checks project ownership and the exact request. Live
-// answers route to their process; stopped async questions explicitly resume
-// their saved conversation with the answer before any new model work.
-func (application *WebApplication) SubmitRunInteraction(ctx context.Context, project storage.Project, submission InteractionSubmission) (storage.ExecutionRun, error) {
-	if application.Executions == nil || application.Database.Path == "" {
-		return storage.ExecutionRun{}, scheduleError("run_process_unavailable", "foreground execution is unavailable")
-	}
-	run, err := application.Executions.ReadRun(ctx, application.Database, submission.RunID)
-	if err != nil {
-		return run, err
-	}
-	if run.ProjectID != project.ID {
-		return run, storage.ExecutionRunConflict(run.ID)
-	}
-	if !storage.RunActive(run.State) && storage.IsAsyncQuestion(run.Interaction) {
-		if _, err := asyncAnswer(run, submission); err != nil {
-			return run, err
-		}
-		_, err = application.StartSchedule(ctx, project, run.WorkspaceID, ScheduleRequest{Mode: run.ScheduleMode, ResumeFrom: &run.ID, ResumePellet: &run.PelletNumber, ResumeAnswer: &submission})
-		return run, err
-	}
-	return application.Executions.SubmitInteraction(ctx, application.Database, submission)
-}
-
-func copyScheduleFilter(value *string) *string {
-	if value == nil {
-		return nil
-	}
-	copy := *value
-	return &copy
+	Reader   storage.WebReader
+	Writer   storage.WebWriter
+	Current  *storage.ResolvedProject
+	Database Database
 }
 
 func (application *WebApplication) Close() error {
@@ -174,14 +47,6 @@ func (application *WebApplication) Pellets(ctx context.Context, project storage.
 
 func (application *WebApplication) Pellet(ctx context.Context, project storage.Project, reference domain.PelletReference) (storage.Pellet, error) {
 	return application.Reader.ReadWebPellet(ctx, project, reference)
-}
-
-func (application *WebApplication) CheckpointOutcomes(ctx context.Context, identities []storage.CheckpointIdentity) ([]storage.CheckpointOutcome, error) {
-	return application.Reader.ReadCheckpointOutcomes(ctx, identities)
-}
-
-func (application *WebApplication) CheckpointOutcome(ctx context.Context, pellet storage.Pellet) (storage.CheckpointOutcome, error) {
-	return application.Reader.ReadCheckpointOutcome(ctx, pellet.ProjectID, pellet.Reference.Number, pellet.ImplementationRevision)
 }
 
 func (application *WebApplication) Groups(ctx context.Context, project storage.Project) ([]*string, error) {

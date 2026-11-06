@@ -114,6 +114,7 @@ func buildProductionSchemaContracts() {
 		{version: 25, name: "pellet-execution-preferences", sql: migration25SQL},
 		{version: 26, name: "review-completed-implementations", sql: migration26SQL},
 		{version: 27, name: "workspace-pruning", sql: migration27SQL},
+		{version: 28, name: "remove-server-execution", sql: migration28SQL},
 	}
 	productionSchemaContracts.byVersion = make(map[int][]schemaObjectDefinition, len(endpoints))
 	for _, endpoint := range endpoints {

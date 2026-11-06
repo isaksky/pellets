@@ -23,7 +23,7 @@ type Group struct {
 }
 
 // GroupContext is the current shared document returned with a CLI pellet detail
-// or selection. It is not a retained execution snapshot.
+// or selection. It is not a retained snapshot.
 type GroupContext struct {
 	ID       int64  `json:"id"`
 	Name     string `json:"name"`

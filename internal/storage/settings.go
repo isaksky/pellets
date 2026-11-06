@@ -6,8 +6,8 @@ import (
 	"strconv"
 )
 
-// Settings are database-wide presentation preferences, separate from project
-// execution settings and queue selection. Each key is written independently.
+// Settings are database-wide presentation preferences, separate from queue
+// selection. Each key is written independently.
 type Settings map[string]string
 
 type SettingsReader interface {
@@ -25,19 +25,11 @@ func ValidateSetting(key, value string) error {
 		case "gruvbox-light", "gruvbox-dark", "light", "dark", "icy":
 			valid = true
 		}
-	case "navigation_visible", "execution_visible", "skip_new_chat_confirmation":
+	case "navigation_visible":
 		valid = value == "true" || value == "false"
-	case "navigation_width", "execution_width":
+	case "navigation_width":
 		width, err := strconv.Atoi(value)
-		if key == "navigation_width" {
-			valid = err == nil && width >= 140 && width <= 360
-		} else {
-			valid = err == nil && width >= 280 && width <= 720
-		}
-	case "right_panel_tab":
-		valid = value == "plan" || value == "execution"
-	case "execution_mode":
-		valid = value == "run_one" || value == "drain" || value == "watch"
+		valid = err == nil && width >= 140 && width <= 360
 	}
 	if !valid {
 		return domain.NewError(domain.Usage, "invalid_setting", "Choose a supported presentation setting and value.", nil)

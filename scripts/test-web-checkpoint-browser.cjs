@@ -1,5 +1,6 @@
-// Real browser, production server and durable review/triage writers. Only the
-// external Codex protocol peer is deterministic; no HTTP outcomes are mocked.
+// Real browser and production server. A review checkpoint is an ordinary
+// claimable pellet: it is ready once its targets close, an agent claims it,
+// adds follow-ups with the CLI, and closes it. No HTTP outcomes are mocked.
 // NODE_PATH=/path/to/node_modules PLAYWRIGHT_CHANNEL=chrome node scripts/test-web-checkpoint-browser.cjs
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -13,14 +14,9 @@ const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'pellets-checkpoint-brow
 const artifacts = process.env.PELLETS_BROWSER_ARTIFACTS;
 if (artifacts) fs.mkdirSync(artifacts, {recursive: true});
 const binary = path.join(temporary, process.platform === 'win32' ? 'pl.exe' : 'pl');
-const peer = path.join(temporary, process.platform === 'win32' ? 'codex.exe' : 'codex');
-const environment = {...process.env, PATH: temporary + path.delimiter + process.env.PATH,
-  PELLETS_CODEX_EXECUTABLE: peer, PELLETS_SUPERVISOR_PEER: '1', GORACE: 'atexit_sleep_ms=0'};
-const capturedSource = '# Original implementation requirements\n\n<script>window.contextInjected=true</script>\n' +
-  '```mermaid\nflowchart LR\n A --> B\n```\n' + 'Captured shared requirements. '.repeat(400);
 let browser, server;
 const until = async (predicate, message) => {
-  const deadline = Date.now() + 20000;
+  const deadline = Date.now() + 15000;
   while (Date.now() < deadline) {
     if (await predicate()) return;
     await new Promise(resolve => setTimeout(resolve, 50));
@@ -35,7 +31,7 @@ async function stopServer() {
   }
 }
 async function startServer(root) {
-  server = spawn(binary, ['server', '--port', '0', '--no-open'], {cwd: root, env: environment});
+  server = spawn(binary, ['server', '--port', '0', '--no-open'], {cwd: root});
   return new Promise((resolve, reject) => {
     let output = '', errors = '';
     const timeout = setTimeout(() => reject(new Error('Server readiness timeout: ' + errors)), 10000);
@@ -51,235 +47,113 @@ async function startServer(root) {
 
 (async () => {
   execFileSync('go', ['build', '-o', binary, './cmd/pl'], {cwd: repository});
-  execFileSync('go', ['test', '-c', '-o', peer, './internal/app'], {cwd: repository});
-  const engine = chromium;
-  browser = await engine.launch({headless: true, ...(process.env.PLAYWRIGHT_CHANNEL ? {channel: process.env.PLAYWRIGHT_CHANNEL} : {})});
-  const scenarios = [
-    ...['run_one', 'drain', 'watch'].map(scheduleMode => ({mode: 'review_clean', scheduleMode})),
-    ...['review_findings_partial', 'review_findings_invalid'].map(mode => ({mode, scheduleMode: 'run_one'})),
-  ];
-  for (const {mode, scheduleMode} of scenarios) {
-    const root = path.join(temporary, `${mode}-${scheduleMode}`);
-    fs.mkdirSync(root);
-    const git = (...args) => execFileSync('git', args, {cwd: root, encoding: 'utf8'});
-    const cli = (...args) => JSON.parse(execFileSync(binary, ['--json', ...args], {cwd: root, env: environment, encoding: 'utf8'})).data;
-    const setMode = value => fs.writeFileSync(path.join(root, 'fake-mode'), value);
-    git('init', '-q');
-    git('config', 'user.name', 'Test');
-    git('config', 'user.email', 'test@example.invalid');
-    git('config', 'commit.gpgSign', 'false');
-    git('commit', '--allow-empty', '-m', 'initial');
-    fs.appendFileSync(path.join(root, '.git', 'info', 'exclude'), '\n/fake-*\n/.agents/\n');
-    cli('init-db');
-    const target = cli('add', 'selected implementation', '--group', 'Implementation <group>');
-    const group = cli('group', 'list')[0];
-    const source = mode === 'review_findings_invalid' ? '' : capturedSource;
-    cli('group', 'edit', String(group.id), '--context', source);
-    cli('skill', 'install', '--scope', 'repo', '--agent', 'codex', '--yes');
-    setMode('schedule_success');
-    let origin = await startServer(root);
-    const page = await browser.newPage();
-    page.setDefaultTimeout(15000);
-    const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
-    await page.goto(origin);
-    const controls = await browser.newPage();
-    await controls.goto(origin + `/projects/${target.project}/workspaces/1`);
-    if (await controls.locator('#toggle-execution').getAttribute('aria-expanded') === 'false')
-      await controls.locator('#toggle-execution').click();
-    const endpoint = `/projects/${target.project}/schedules`;
-    let scheduleID = 0;
-    async function schedule(button, inspectLive) {
-      const accepted = controls.waitForResponse(response => response.url() === origin + endpoint && response.request().method() === 'POST' && response.status() === 202);
-      await button.click();
-      await accepted;
-      // The app intentionally consumes only response headers. Read the exact
-      // disposable server's sequential receipt from its status endpoint.
-      const id = ++scheduleID;
-      if (inspectLive) await inspectLive(id);
-      let state;
-      await until(async () => {
-        state = await (await page.request.get(origin + endpoint + '/' + id)).json();
-        return ['completed', 'stopped', 'needs_attention', 'interrupted'].includes(state.state);
-      }, 'Schedule did not finish');
-      return state;
-    }
-    assert.equal((await schedule(controls.locator('form[data-schedule]:has(select[name=mode]) button[type=submit]').first())).completed, 1);
-    cli('group', 'edit', String(group.id), '--context', 'Current document must not replace implementation evidence');
-    const checkpoint = cli('add', 'Review selected implementation', '--review-targets', target.id);
-    // Ready evidence permits claiming, but ownership alone is never running.
-    await page.goto(origin + `/projects/${target.project}/tasks?status=all`);
-    const reviewRow = page.locator('#task-' + checkpoint.id);
-    const reviewStatus = reviewRow.locator('.review-status');
-    await until(async () => await reviewStatus.innerText() === 'Ready', 'Ready review missing');
-    cli('start', checkpoint.id);
-    await until(async () => await reviewStatus.innerText() === 'Not running', 'Idle claim presented as running');
-    cli('release', checkpoint.id);
-    await until(async () => await reviewStatus.innerText() === 'Ready', 'Released review not ready');
-    const inspectorPath = `/projects/${target.project}/tasks/${checkpoint.id}?status=all`;
-    await page.goto(origin + inspectorPath);
-    await page.waitForFunction(() => !document.documentElement.hasAttribute('data-nonce'));
-    const outcome = page.locator('[data-inspector] [data-checkpoint-outcome]').first();
-    assert.match(await outcome.textContent(), /Pending separate review/);
-    await page.evaluate(() => { window.checkpointInspector = document.querySelector('[data-inspector]'); });
-    setMode(mode === 'review_clean' ? 'review_result_gate' : mode);
-    await controls.getByRole('combobox', {name: 'Execution intention'}).click();
-    await controls.getByRole('option', {name: {
-      run_one: /^One pellet/, drain: /^Through matching queue/, watch: /^Wait for matching work/,
-    }[scheduleMode]}).click();
-    const reviewed = await schedule(controls.locator('form[data-schedule]:has(select[name=mode]) button[type=submit]').first(), mode === 'review_clean' ? async id => {
-      await until(async () => await reviewStatus.innerText() === 'Reviewing', 'Live review not labeled Reviewing');
-      const details = controls.locator('.run-details');
-      const scheduleLabel = {run_one: 'Run one', drain: 'Drain', watch: 'Watch'}[scheduleMode];
-      await until(async () => /Review checkpoint/.test(await details.locator(':scope > .run-facts').textContent()), 'Checkpoint run did not refresh');
-      await details.locator(':scope > summary').focus(); await controls.keyboard.press('Enter');
-      const expectModes = async () => {
-        assert.equal(await details.evaluate(el => el.open), true, 'Refresh collapsed Run details');
-        assert.match(await details.locator(':scope > .run-facts').innerText(), /Mode\s+Review checkpoint/);
-        assert.match(await details.locator('.schedule-state').innerText(), new RegExp(`Schedule #${id} · ${scheduleLabel} · Running`));
-      };
-      if (artifacts) await controls.screenshot({path: path.join(artifacts, `schedule-${scheduleMode}-live.png`)});
-      await expectModes();
-      // Check server-rendered HTML as well as the live update that introduced
-      // this checkpoint; reloading must retain the independent schedule mode.
-      const html = await (await controls.request.get(controls.url())).text();
-      assert.ok(html.includes(`Schedule #${id} · ${scheduleLabel} · Running`));
-      await controls.reload();
-      await details.locator(':scope > summary').focus(); await controls.keyboard.press('Enter');
-      await expectModes();
-      await controls.getByRole('button', {name: 'Stop after', exact: true}).click();
-      await until(() => details.locator('.schedule-state').textContent().then(text => text.includes('stopping after current pellet')), 'Stop-after intent did not refresh');
-      await expectModes();
-      assert.equal(await controls.getByRole('button', {name: 'Stop after', exact: true}).isDisabled(), true);
-      for (const width of [1280, 1092, 390]) {
-        await controls.setViewportSize({width, height: 900});
-        await details.locator('.schedule-state').scrollIntoViewIfNeeded();
-        const box = await details.locator('.schedule-state').boundingBox();
-        assert.ok(box.x >= 0 && box.x + box.width <= width + 1, 'Schedule mode overflows its pane');
-        if (artifacts) await controls.screenshot({path: path.join(artifacts, `schedule-${scheduleMode}-${width}.png`)});
-      }
-      await controls.setViewportSize({width: 1280, height: 900});
-      fs.writeFileSync(path.join(root, 'fake-complete'), 'complete');
-    } : undefined);
-    await until(async () => /Review outcome: (Clean|Findings)/.test(await outcome.textContent()), 'Live review completion retained a placeholder');
-    assert.equal(await page.evaluate(() => window.checkpointInspector === document.querySelector('[data-inspector]')), true, 'Live outcome replaced the inspector instead of morphing it');
-    // Review findings can reach the live inspector before the final triage
-    // projection, even after the schedule endpoint reports completion.
-    if (mode === 'review_findings_invalid') await until(async () => /Complete.*1 of 1/s.test(await outcome.textContent()), 'Completed invalid-finding triage stayed partial');
-    let text = await outcome.textContent();
-    if (mode === 'review_clean') {
-      assert.equal(reviewed.mode, scheduleMode);
-      assert.equal(reviewed.state, 'stopped');
-      assert.equal(reviewed.reason, 'stop_after_pellet');
-      assert.equal(reviewed.completed, 1);
-      assert.match(text, /Clean/); assert.match(text, /0 of 0/); assert.match(text, /0 created/);
-    } else if (mode === 'review_findings_invalid') {
-      assert.match(text, /Findings/); assert.match(text, /1 of 1/); assert.match(text, /Invalid finding/); assert.match(text, /0 created/);
-    } else {
-      assert.equal(reviewed.state, 'needs_attention');
-      await until(async () => /Needs attention/.test(await outcome.textContent()), 'Partial failure not shown');
-      text = await outcome.textContent();
-      assert.equal(await reviewStatus.innerText(), 'Needs attention');
-      assert.match(text, /Partial/); assert.match(text, /1 of 2/);
-      assert.equal(await outcome.locator('a').count(), 1);
-      const firstFollowup = await outcome.locator('a').textContent();
-      // A restarted server and new event stream recover partial durable state.
-      await stopServer(); origin = await startServer(root); scheduleID = 0;
-      await controls.goto(origin + `/projects/${target.project}/workspaces/1`);
+  browser = await chromium.launch({headless: true, ...(process.env.PLAYWRIGHT_CHANNEL ? {channel: process.env.PLAYWRIGHT_CHANNEL} : {})});
+  const root = path.join(temporary, 'fixture');
+  fs.mkdirSync(root);
+  const git = (...args) => execFileSync('git', args, {cwd: root, encoding: 'utf8'});
+  const cli = (...args) => JSON.parse(execFileSync(binary, ['--json', ...args], {cwd: root, encoding: 'utf8'})).data;
+  git('init', '-q');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.invalid');
+  git('config', 'commit.gpgSign', 'false');
+  git('commit', '--allow-empty', '-m', 'initial');
+  cli('init-db');
+  const first = cli('add', 'First implementation', '--group', 'Review <group>');
+  const second = cli('add', 'Second implementation', '--group', 'Review <group>');
+  const checkpoint = cli('add', 'Review selected implementation', '--review-targets', `${first.id},${second.id}`);
+  assert.equal(checkpoint.kind, 'review_checkpoint');
+  assert.equal(checkpoint.checkpoint.ready, false);
+  let origin = await startServer(root);
+  const page = await browser.newPage({viewport: {width: 1280, height: 900}});
+  page.setDefaultTimeout(15000);
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto(origin + `/projects/${checkpoint.project}/tasks?status=all`);
+  const reviewRow = page.locator('#task-' + checkpoint.id);
+  const reviewStatus = reviewRow.locator('.review-status');
+  const statusIs = async (label, message) => {
+    try { await until(async () => await reviewStatus.innerText() === label, message); }
+    catch (error) { throw new Error(`${message} (saw ${JSON.stringify(await reviewStatus.innerText())})`); }
+  };
+  await statusIs('Waiting for 2 pellets', 'Open targets did not block the review');
+  // Target lifecycle changes refresh readiness live, without a reload.
+  cli('start', first.id); cli('close', first.id);
+  await statusIs('Waiting for 1 pellet', 'Closing one target did not refresh readiness');
+  await reviewRow.locator('.review-disclosure > summary').click();
+  const content = reviewRow.locator('.review-content');
+  assert.match(await content.innerText(), /First implementation[\s\S]*Closed/);
+  assert.match(await content.innerText(), /Second implementation[\s\S]*Waiting for completion/);
+  assert.match(await content.innerText(), /adds follow-up pellets/);
+  cli('defer', second.id);
+  await statusIs('Waiting for 1 pellet', 'A deferred target must keep the review waiting');
+  cli('reopen', second.id); cli('start', second.id); cli('close', second.id);
+  await statusIs('Ready', 'Closed targets did not make the review ready');
+  assert.equal(await reviewRow.locator('.review-disclosure').evaluate(el => el.open), true, 'Live readiness collapsed the scope disclosure');
+  if (artifacts) await page.screenshot({path: path.join(artifacts, 'checkpoint-ready.png')});
+
+  // The inspector shows readiness and the selected targets; it morphs in place.
+  const inspectorPath = `/projects/${checkpoint.project}/tasks/${checkpoint.id}?status=all`;
+  await page.goto(origin + inspectorPath);
+  const inspector = page.locator('[data-inspector]');
+  await inspector.waitFor();
+  assert.match(await inspector.innerText(), /Review checkpoint\s+Ready · Every selected pellet is closed/);
+  assert.match(await inspector.innerText(), /Selected targets/);
+  assert.ok((await inspector.innerText()).includes(first.id) && (await inspector.innerText()).includes(second.id));
+  assert.doesNotMatch(await inspector.innerText(), /Review outcome|Created follow-ups|Triage/);
+  await page.evaluate(() => { window.checkpointInspector = document.querySelector('[data-inspector]'); });
+
+  // An agent claims the ready review like any pellet, adds follow-ups after it,
+  // and closes it. The browser follows each step.
+  const claimed = cli('start-next');
+  assert.equal(claimed.pellet.id, checkpoint.id, 'start-next must select the ready review');
+  await page.goto(origin + `/projects/${checkpoint.project}/tasks?status=all`);
+  await statusIs('Reviewing', 'Claimed review not labeled Reviewing');
+  await reviewRow.locator('.review-disclosure > summary').click();
+  assert.match(await reviewRow.locator('.review-content').innerText(), /Claimed by /);
+  const followup = cli('add', 'Fix finding from review', '--after', checkpoint.id, '--group', 'Review <group>', '--request-id', 'review-finding-1');
+  await until(async () => await page.locator('#task-' + followup.id).count() === 1, 'Follow-up did not appear live');
+  const order = await page.locator('#queue-rows > article').evaluateAll(rows => rows.map(row => row.dataset.rowId));
+  assert.equal(order.indexOf(followup.id), order.indexOf(checkpoint.id) + 1, 'Follow-up was not placed after the review');
+  cli('close', checkpoint.id);
+  await statusIs('Reviewed', 'Closed review not labeled Reviewed');
+  await page.goto(origin + inspectorPath);
+  await inspector.waitFor();
+  await page.evaluate(() => document.dispatchEvent(new CustomEvent('pellets-refresh')));
+  await page.waitForTimeout(300);
+  assert.match(await inspector.innerText(), /Closed/);
+
+  // Reconnecting to a restarted server keeps the same durable state.
+  await stopServer(); origin = await startServer(root);
+  await page.goto(origin + `/projects/${checkpoint.project}/tasks?status=all`);
+  await statusIs('Reviewed', 'Restart lost the closed review');
+
+  // Reopening starts a new generation and the review is ready again.
+  const before = cli('show', checkpoint.id);
+  cli('reopen', checkpoint.id);
+  await statusIs('Ready', 'Reopened review with closed targets is not ready');
+  await reviewRow.locator('.review-disclosure > summary').click();
+  assert.match(await reviewRow.locator('.review-content').innerText(), /Generation \d+/);
+  assert.equal(cli('show', checkpoint.id).status, 'open');
+  assert.notEqual(before.status, 'open');
+
+  // Narrow layouts keep the row, scope and inspector readable in every theme.
+  for (const theme of ['gruvbox-light', 'gruvbox-dark', 'light', 'dark', 'icy']) {
+    for (const width of [1280, 1092, 390]) {
+      await page.setViewportSize({width, height: 900});
       await page.goto(origin + inspectorPath);
-      assert.equal(await outcome.textContent(), text);
-      setMode('review_findings');
-      assert.equal((await schedule(controls.getByRole('button', {name: 'Resume', exact: true}))).completed, 1);
-      await until(async () => /Complete.*2 of 2/s.test(await outcome.textContent()), 'Recovered triage stayed partial');
-      assert.equal(await outcome.locator('a').count(), 2);
-      assert.equal(await outcome.locator('a').first().textContent(), firstFollowup);
-      // Actual follow-up navigation remains within the inspector and supports Back.
-      await outcome.locator('a').first().click();
-      await until(async () => await page.locator('#inspector-title').textContent() === firstFollowup, 'Follow-up link opened another Pellet');
-      await page.goBack();
-      await outcome.waitFor();
+      await page.evaluate(theme => window.Workbench.applyTheme(theme), theme);
+      await inspector.waitFor();
+      assert.equal(await inspector.getAttribute('aria-modal'), 'true');
+      assert.equal(await inspector.evaluate(el => el.scrollWidth <= el.clientWidth + 1), true, `Inspector overflows at ${theme} ${width}`);
+      const box = await reviewRow.boundingBox();
+      assert.ok(box.x >= 0 && box.x + box.width <= width + 1, `Review row overflows at ${theme} ${width}`);
+      if (artifacts) await page.screenshot({path: path.join(artifacts, `checkpoint-${theme}-${width}.png`)});
     }
-    assert.equal(cli('show', checkpoint.id).status, 'closed');
-    await until(async () => (await reviewStatus.innerText()).startsWith('Reviewed with '), 'Completed row missing result');
-    await reviewRow.locator('.review-disclosure').evaluate(el => el.open = true);
-    const rowOutcome = reviewRow.locator('[data-checkpoint-outcome]');
-    assert.equal(await rowOutcome.textContent(), await outcome.textContent(), 'Row and inspector disagree about durable outcome');
-    const resultsPage = await browser.newPage({viewport: {width: 1280, height: 900}});
-    await resultsPage.goto(origin + `/projects/${target.project}/tasks?status=all`);
-    const completedRow = resultsPage.locator('#task-' + checkpoint.id);
-    await completedRow.locator('.review-disclosure > summary').click();
-    assert.equal(await completedRow.locator('[data-checkpoint-outcome]').textContent(), await outcome.textContent());
-    const expectedStatus = mode === 'review_clean' ? 'Reviewed with no issues' : mode === 'review_findings_partial' ? 'Reviewed with 2 follow-ups' : 'Reviewed with 0 follow-ups';
-    assert.equal(await completedRow.locator('.review-status').innerText(), expectedStatus);
-    if (artifacts) await resultsPage.screenshot({path: path.join(artifacts, `${mode}-${scheduleMode}-row-result.png`)});
-    await resultsPage.close();
-    await controls.reload();
-    const details = controls.locator('.run-details');
-    await details.locator(':scope > summary').focus(); await controls.keyboard.press('Enter');
-    const context = controls.getByRole('region', {name: 'Reviewed implementation context', exact: true});
-    assert.match(await context.innerText(), /Historical requirements captured by each selected implementation/);
-    assert.ok((await context.innerText()).includes(target.id));
-    assert.match(await context.innerText(), /Implementation run 1/);
-    assert.match(await context.innerText(), /Implementation <group>/);
-    assert.equal(await context.locator('script, img, pl-diagram').count(), 0);
-    assert.equal(await controls.evaluate(() => window.contextInjected), undefined);
-    if (source) {
-      const disclosure = context.locator('details');
-      await disclosure.locator('summary').focus(); await controls.keyboard.press('Enter');
-      const raw = context.getByLabel('Captured Markdown source', {exact: true});
-      assert.equal(await raw.textContent(), source);
-      await raw.focus(); await controls.keyboard.press('End');
-      await until(() => raw.evaluate(el => el.scrollTop > 0), 'Captured source cannot be scrolled by keyboard');
-      await controls.evaluate(() => document.dispatchEvent(new CustomEvent('pellets-refresh')));
-      await controls.waitForTimeout(300);
-      assert.equal(await disclosure.evaluate(el => el.open), true, 'Refresh collapsed captured source');
-      if (mode === 'review_clean' && scheduleMode === 'run_one') {
-        for (const theme of ['gruvbox-light', 'gruvbox-dark', 'light', 'dark', 'icy']) {
-          await controls.evaluate(theme => window.Workbench.applyTheme(theme), theme);
-          for (const width of [1280, 1092, 390]) {
-            await controls.setViewportSize({width, height: 900});
-            await raw.scrollIntoViewIfNeeded();
-            const box = await raw.boundingBox();
-            assert.ok(box.width > 100 && box.x >= 0 && box.x + box.width <= width + 1, 'Review source overflows its pane');
-            assert.ok(box.height <= 281, 'Long review source is not bounded');
-            if (artifacts) await controls.screenshot({path: path.join(artifacts, `review-context-${theme}-${width}.png`)});
-          }
-        }
-        await controls.setViewportSize({width: 1280, height: 900});
-      }
-    } else {
-      assert.match(await context.innerText(), /captured group document was empty/);
-      assert.equal(await context.locator('pre').count(), 0);
-    }
-    text = await outcome.textContent();
-    await page.reload();
-    assert.equal(await outcome.textContent(), text, 'Reconnect lost the closed result');
-    // A later ordinary run changes the workspace dashboard, not this receipt.
-    cli('add', 'later ordinary task');
-    setMode('schedule_success');
-    await controls.getByRole('combobox', {name: 'Execution intention'}).click();
-    await controls.getByRole('option', {name: /^One pellet/}).click();
-    assert.equal((await schedule(controls.locator('form[data-schedule]:has(select[name=mode]) button[type=submit]').first())).completed, 1);
-    await page.evaluate(() => document.dispatchEvent(new CustomEvent('pellets-refresh')));
-    await page.waitForTimeout(500);
-    assert.equal(await outcome.textContent(), text, 'Later workspace run replaced checkpoint evidence');
-    await page.setViewportSize({width: 390, height: 844});
-    assert.equal(await outcome.evaluate(el => el.scrollWidth <= el.clientWidth), true, 'Outcome overflows narrow inspector');
-    assert.equal(await page.locator('[data-inspector]').getAttribute('aria-modal'), 'true');
-    const completedGeneration = await outcome.getAttribute('data-checkpoint-generation');
-    cli('reopen', checkpoint.id);
-    await page.reload();
-    assert.notEqual(await outcome.getAttribute('data-checkpoint-generation'), completedGeneration);
-    assert.match(await outcome.textContent(), /Pending separate review/);
-    assert.equal(await outcome.locator('a').count(), 0, 'New generation inherited old follow-ups');
-    const history = page.locator('.checkpoint-history');
-    assert.equal(await history.count(), 1, 'Earlier review generation is no longer inspectable');
-    assert.match(await history.textContent(), mode === 'review_clean' ? /Clean/ : /Findings/);
-    assert.deepEqual(errors, []);
-    await controls.close();
-    await page.close(); await stopServer();
-    console.log(`Checkpoint browser passed: ${mode}, ${scheduleMode}, captured context, durable reconnect, later run, narrow layout, exact generation.${artifacts ? ` Artifacts: ${artifacts}` : ''}`);
   }
+  assert.deepEqual(errors, []);
+  await page.close();
+  await stopServer();
+  console.log(`Checkpoint browser passed: readiness, live refresh, claim/follow-up/close, restart, reopen, narrow layout.${artifacts ? ` Artifacts: ${artifacts}` : ''}`);
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => {
   if (browser) await browser.close();
   await stopServer();

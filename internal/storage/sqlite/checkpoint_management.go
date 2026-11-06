@@ -92,7 +92,7 @@ func preserveCheckpointScope(ctx context.Context, q projectQuery, p storage.Pell
 
 // UpdateWebCheckpointScope deliberately snapshots the selected current target
 // rows into a new checkpoint generation. The old materialized scope is saved
-// before replacement; execution captures, findings and triage are untouched.
+// before replacement.
 func (writer *WebWriter) UpdateWebCheckpointScope(ctx context.Context, project storage.Project, reference domain.PelletReference, version string, selected []storage.ReviewTargetVersion) (storage.Pellet, error) {
 	input := storage.NewPellet{Kind: domain.PelletReviewCheckpoint, Status: domain.PelletOpen, ReviewTargetVersions: selected}
 	for _, target := range selected {
@@ -216,16 +216,8 @@ func (reader *WebReader) ReadWebCheckpointHistory(ctx context.Context, project s
 	}
 	rows, err := reader.db.QueryContext(ctx, `
  SELECT implementation_revision,scope_json,strftime('%Y-%m-%dT%H:%M:%fZ',captured_at)
- FROM (
-   SELECT implementation_revision,scope_json,captured_at FROM review_checkpoint_scope_history WHERE project_id=? AND checkpoint_number=?
-   UNION ALL
-   SELECT r.implementation_revision,r.checkpoint_scope_json,r.created_at FROM execution_runs r
-   JOIN pellets p ON p.project_id=r.project_id AND p.number=r.pellet_number
-   WHERE r.project_id=? AND r.pellet_number=? AND r.mode='review_checkpoint'
-     AND r.implementation_revision<p.implementation_revision AND r.checkpoint_scope_json<>'null'
-     AND r.run_id=(SELECT max(latest.run_id) FROM execution_runs latest WHERE latest.project_id=r.project_id AND latest.pellet_number=r.pellet_number AND latest.implementation_revision=r.implementation_revision AND latest.mode='review_checkpoint')
-     AND NOT EXISTS (SELECT 1 FROM review_checkpoint_scope_history h WHERE h.project_id=r.project_id AND h.checkpoint_number=r.pellet_number AND h.implementation_revision=r.implementation_revision)
- ) ORDER BY implementation_revision DESC`, project.ID, reference.Number, project.ID, reference.Number)
+ FROM review_checkpoint_scope_history WHERE project_id=? AND checkpoint_number=?
+ ORDER BY implementation_revision DESC`, project.ID, reference.Number)
 	if err != nil {
 		return nil, pelletStorageError("read checkpoint scope history", err)
 	}

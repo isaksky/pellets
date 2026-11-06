@@ -8,7 +8,7 @@ const source = path.resolve(__dirname, '..');
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'pellets-workspace-prune-'));
 const repo = path.join(temporary, 'workspace-demo'), binary = path.join(temporary, 'pl');
 const evidence = process.env.PELLETS_UI_EVIDENCE || path.join(source, 'artifacts/ui-review/workspace-prune', new Date().toISOString().replace(/[:.]/g, '-'));
-const env = {...process.env, PELLETS_CODEX_EXECUTABLE: path.join(temporary, 'unavailable')};
+const env = {...process.env};
 for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE']) delete env[key];
 const command = (exe, args, cwd = repo) => execFileSync(exe, args, {cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']});
 const cli = (...args) => JSON.parse(command(binary, ['--json', ...args])).data;
@@ -62,7 +62,6 @@ let server, browser;
   for (const theme of ['gruvbox-light', 'gruvbox-dark', 'light', 'dark', 'icy']) {
     for (const width of [1280, 900, 390]) {
       await page.setViewportSize({width, height: 900});
-      if (!await page.locator("#right-panel").isVisible()) await page.locator("#toggle-execution").click();
       await page.locator("#theme-select").selectOption(theme);
       assert.ok(await page.getByRole('button', {name: 'Prune missing workspaces', exact: true}).isVisible());
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth);

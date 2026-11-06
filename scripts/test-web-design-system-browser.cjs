@@ -143,11 +143,11 @@ async function start(binary) {
   await page.locator('#ds-mode-trigger').click();
   await page.keyboard.press('End');
   await page.keyboard.press('Enter');
-  assert.equal(await page.locator('#ds-mode').inputValue(), 'watch');
+  assert.equal(await page.locator('#ds-mode').inputValue(), 'closed');
   assert.equal(await page.locator('#ds-disabled-select-trigger').isDisabled(), true);
-  await page.getByRole('button', {name: 'Increase run limit'}).click();
+  await page.getByRole('button', {name: 'Increase limit'}).click();
   assert.equal(await page.locator('#ds-number').inputValue(), '4');
-  await page.getByRole('button', {name: 'Decrease run limit'}).click();
+  await page.getByRole('button', {name: 'Decrease limit'}).click();
   assert.equal(await page.locator('#ds-number').inputValue(), '3');
   await page.getByRole('separator', {name: 'Example panel width'}).focus();
   await page.keyboard.press('ArrowRight');

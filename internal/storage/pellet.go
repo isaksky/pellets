@@ -30,7 +30,7 @@ type Pellet struct {
 	CompletedAt            *time.Time
 	// GroupContext is populated only by detail/selection reads and starts, in
 	// the same snapshot as membership. Public serializers must opt in; this
-	// live document must not become part of retained execution evidence.
+	// live document must not become part of retained checkpoint scope.
 	GroupContext *GroupContext `json:"-"`
 }
 
@@ -65,8 +65,9 @@ type ReviewTargetVersion struct {
 
 // ReviewCheckpoint is the versioned, materialized read contract. Targets are
 // explicit selections, never inferred from queue adjacency. Scope edits create
-// a new implementation generation while historical snapshots stay immutable. Readiness is a
-// current observation; start and execution completion recheck it atomically.
+// a new generation while historical snapshots stay immutable. Readiness is a
+// current observation: every selected target is closed (or purged after
+// closing). Start rechecks it atomically.
 type ReviewCheckpoint struct {
 	Version int            `json:"version"`
 	Ready   bool           `json:"ready"`
@@ -75,25 +76,16 @@ type ReviewCheckpoint struct {
 }
 
 type ReviewTarget struct {
-	ProjectID              int64                `json:"project_id"`
-	Number                 int64                `json:"number"`
-	Reference              string               `json:"reference"`
-	SelectedReference      string               `json:"selected_reference"`
-	Title                  string               `json:"title"`
-	Description            string               `json:"description"`
-	ExternalID             *string              `json:"external_id"`
-	Group                  *string              `json:"group"`
-	Status                 *domain.PelletStatus `json:"status"`
-	ImplementationRevision *int64               `json:"implementation_revision"`
-	Reason                 string               `json:"reason"`
-	Evidence               *ReviewEvidence      `json:"evidence"`
-}
-
-type ReviewEvidence struct {
-	RunID        int64  `json:"run_id"`
-	WorkspaceID  int64  `json:"workspace_id"`
-	StartingHead string `json:"starting_head"`
-	ResultCommit string `json:"result_commit"`
+	ProjectID         int64                `json:"project_id"`
+	Number            int64                `json:"number"`
+	Reference         string               `json:"reference"`
+	SelectedReference string               `json:"selected_reference"`
+	Title             string               `json:"title"`
+	Description       string               `json:"description"`
+	ExternalID        *string              `json:"external_id"`
+	Group             *string              `json:"group"`
+	Status            *domain.PelletStatus `json:"status"`
+	Reason            string               `json:"reason"`
 }
 
 // PelletPlacement positions a new open pellet relative to an existing active
@@ -163,9 +155,8 @@ const (
 
 // NextSelection is the read-only queue choice for one resolved workspace.
 type NextSelection struct {
-	WorkspaceSelection *WorkspaceSelection
-	Reason             NextSelectionReason
-	Pellet             *Pellet
+	Reason NextSelectionReason
+	Pellet *Pellet
 }
 
 // PelletLifecycleOperation names one command-governed state transition. These
@@ -188,9 +179,6 @@ type PelletLifecycleRequest struct {
 	Expected            *Pellet
 	Operation           PelletLifecycleOperation
 	RecoveryWorkspaceID *int64
-	// ExpectedImplementationRevision binds server finalization to its captured
-	// generation under the lifecycle writer lock. It requires an owned close.
-	ExpectedImplementationRevision *int64
 }
 
 // PelletLifecycleResult identifies an explicitly recovered owner when a

@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"pellets/internal/app"
-	"pellets/internal/storage"
 )
 
 const (
@@ -39,8 +38,6 @@ type Runner struct {
 	OpenApplication ApplicationOpener
 	OpenMonitor     MonitorOpener
 	OpenBrowser     BrowserOpener
-	OpenSupervisor  func(context.Context) *app.ExecutionSupervisor
-	OpenScheduler   func(context.Context, *app.ExecutionSupervisor, app.Database, func() (<-chan struct{}, func())) *app.Scheduler
 	Listen          func(network, address string) (net.Listener, error)
 	MonitorInterval time.Duration
 	CoalesceDelay   time.Duration
@@ -59,7 +56,7 @@ type Options struct {
 	Stderr           io.Writer
 }
 
-func (runner Runner) Run(ctx context.Context, options Options) (runErr error) {
+func (runner Runner) Run(ctx context.Context, options Options) error {
 	if runner.OpenApplication == nil || runner.OpenMonitor == nil {
 		return errors.New("web runner is not configured")
 	}
@@ -87,20 +84,6 @@ func (runner Runner) Run(ctx context.Context, options Options) (runErr error) {
 	}
 	application.Database = app.Database{Root: options.DatabaseRoot, Path: options.DatabasePath}
 	defer application.Close()
-	if runner.OpenSupervisor != nil {
-		application.Executions = runner.OpenSupervisor(ctx)
-		if application.Executions == nil {
-			return errors.New("server supervisor is not configured")
-		}
-		defer func() { runErr = errors.Join(runErr, application.Executions.Close()) }()
-		projects, err := application.Projects(ctx)
-		if err != nil {
-			return err
-		}
-		if err := application.Executions.ReconcileStartup(ctx, application.Database, projects); err != nil {
-			return err
-		}
-	}
 	monitor, err := runner.OpenMonitor(ctx, options.DatabasePath)
 	if err != nil {
 		return err
@@ -112,13 +95,6 @@ func (runner Runner) Run(ctx context.Context, options Options) (runErr error) {
 		return fmt.Errorf("create CSRF capability: %w", err)
 	}
 	hub := newEventHub()
-	if runner.OpenScheduler != nil {
-		application.Scheduler = runner.OpenScheduler(ctx, application.Executions, app.Database{Root: options.DatabaseRoot, Path: options.DatabasePath}, hub.subscribe)
-		if application.Scheduler == nil {
-			return errors.New("server scheduler is not configured")
-		}
-		defer application.Scheduler.Close()
-	}
 	interval := runner.MonitorInterval
 	if interval <= 0 {
 		interval = defaultMonitorInterval
@@ -149,13 +125,6 @@ func (runner Runner) Run(ctx context.Context, options Options) (runErr error) {
 		defer close(monitorDone)
 		runDataVersionMonitor(monitorContext, monitor, hub, interval, coalesce)
 	}()
-	if reader, ok := application.Reader.(storage.ModelCatalogReader); ok {
-		if writer, ok := application.Writer.(storage.ModelCatalogWriter); ok {
-			application.ModelCatalog = app.NewModelCatalogService(ctx, reader, writer, nil, options.Stderr)
-			application.ModelCatalog.Start()
-			defer application.ModelCatalog.Close()
-		}
-	}
 
 	go func() { serveErrors <- httpServer.Serve(listener) }()
 	// Listen has succeeded and Serve is scheduled before the URL is printed or
@@ -172,12 +141,6 @@ func (runner Runner) Run(ctx context.Context, options Options) (runErr error) {
 
 	select {
 	case <-ctx.Done():
-		if application.Scheduler != nil {
-			application.Scheduler.StopScheduling()
-		}
-		if application.Executions != nil {
-			application.Executions.StopScheduling()
-		}
 		// End persistent streams before draining ordinary requests. Shutdown
 		// does not cancel active HTTP request contexts itself.
 		cancelMonitor()
@@ -191,12 +154,6 @@ func (runner Runner) Run(ctx context.Context, options Options) (runErr error) {
 		<-monitorDone
 		return nil
 	case err := <-serveErrors:
-		if application.Scheduler != nil {
-			application.Scheduler.StopScheduling()
-		}
-		if application.Executions != nil {
-			application.Executions.StopScheduling()
-		}
 		_ = httpServer.Close()
 		cancelMonitor()
 		<-monitorDone

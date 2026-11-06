@@ -25,102 +25,6 @@ import { action, actions } from "./datastar-1.0.3.js";
     if (event.target && event.target.id === "theme-select") rememberTheme(event.target.value);
   });
 
-  // Schedule controls intentionally use the small JSON receipt endpoints.
-  // A successful receipt is followed by an authoritative page refresh; browser
-  // state never guesses a run state or retains a stale receipt after reconnect.
-  document.addEventListener("submit", async function (event) {
-    var form = event.target;
-    if (!form || !form.matches("form[data-schedule], form[data-run-action]")) return;
-    event.preventDefault();
-    if (uiVersion.isOutdated()) return;
-    if (form.dataset.schedulePending === "true") return;
-    var submitter = event.submitter;
-    if (submitter && submitter.disabled) return;
-    var fields = new FormData(form);
-    if (submitter && submitter.name) fields.set(submitter.name, submitter.value);
-    // Keep the explicit filter scope aligned with the current control value;
-    // an old rendered "value" marker must never turn a cleared group into an
-    // accidental wildcard. Ungrouped is intentionally server-rejected.
-    if (fields.has("group_scope") && fields.get("group_scope") !== "ungrouped") {
-      fields.set("group_scope", fields.get("group") ? "value" : "any");
-    }
-    if (form.matches("form[data-schedule]") && fields.has("workspace_id")) fields.set("admission", "interactive");
-    var body = new URLSearchParams();
-    fields.forEach(function (value, key) {
-      // Empty filter controls mean "unfiltered". Omit them so the server can
-      // distinguish that from an invalid explicitly empty exact filter.
-      if ((key === "external_id" || key === "group") && value === "") return;
-      body.append(key, value);
-    });
-    var feedback = requestFeedback(form);
-    var buttons = Array.from(form.querySelectorAll("button:not(:disabled)"));
-    var confirmed = false;
-    delete form.dataset.admissionChoice;
-    form.dataset.schedulePending = "true";
-    buttons.forEach(function (button) { button.disabled = true; });
-    feedback.hidden = false;
-    feedback.classList.remove("request-failed");
-    feedback.textContent = fields.has("workspace_id") ? "Checking the runtime, sign-in, workspace, and saved run…" : "Updating run controls…";
-    uiVersion.beginRequest();
-    try {
-      // Named action submitters are part of the run receipt and shadow the
-      // HTMLFormElement.action property. Read the actual endpoint attribute.
-      var response = await fetch(form.getAttribute("action"), {method: "POST", credentials: "same-origin", headers: uiVersion.headers({"Content-Type": "application/x-www-form-urlencoded"}), body: body.toString()});
-      if (!uiVersion.inspectResponse(response)) return;
-      if (!response.ok) {
-        var problem;
-        if ((response.headers.get("Content-Type") || "").includes("application/json")) problem = await response.json();
-        if (problem && problem.error) {
-          form.dataset.admissionChoice = "true";
-          feedback.classList.add("request-failed");
-          feedback.textContent = problem.error.message;
-          var retry = function (field) {
-            if (field) {
-              var input = form.querySelector('input[name="' + field + '"]');
-              if (!input) { input = document.createElement("input"); input.type = "hidden"; input.name = field; form.appendChild(input); }
-              input.value = "true";
-            }
-            form.requestSubmit(submitter || undefined);
-          };
-          (problem.choices || []).forEach(function (choice) {
-            if (!["fresh_conversation", "use_managed_runtime"].includes(choice.field)) return;
-            var button = document.createElement("button");
-            button.type = "button"; button.textContent = choice.label; button.title = choice.description;
-            button.addEventListener("click", function () { retry(choice.field); });
-            feedback.appendChild(button);
-          });
-          var retryButton = document.createElement("button");
-          retryButton.type = "button"; retryButton.textContent = "Check again";
-          retryButton.addEventListener("click", function () { retry(); });
-          feedback.appendChild(retryButton);
-          var cancelButton = document.createElement("button");
-          cancelButton.type = "button"; cancelButton.textContent = "Cancel";
-          cancelButton.addEventListener("click", function () { delete form.dataset.admissionChoice; feedback.hidden = true; refreshRegions(); });
-          feedback.appendChild(cancelButton);
-          return;
-        }
-        throw new Error("run action rejected");
-      }
-      confirmed = true;
-      window.Workbench.saved(form);
-      delete form.dataset.schedulePending;
-      delete form.dataset.dirty;
-      feedback.hidden = true;
-      refreshRegions();
-    } catch (_) {
-      feedback.classList.add("request-failed");
-      feedback.textContent = "Run control could not be confirmed. Reload to view authoritative status.";
-    } finally {
-      uiVersion.endRequest();
-      // Success remains locked until the authoritative dashboard patch replaces
-      // this form. This closes the window where an old receipt could admit a
-      // duplicate click before the refreshed state arrives.
-      if (!confirmed) {
-        delete form.dataset.schedulePending;
-        buttons.forEach(function (button) { button.disabled = uiVersion.isOutdated(); });
-      }
-    }
-  });
   if (media) media.addEventListener("change", function () {
     if (root.dataset.themeChoice === "system") applyTheme("system");
   });
@@ -132,11 +36,11 @@ import { action, actions } from "./datastar-1.0.3.js";
     if (protectedRegion) protectedRegion.classList.add("is-dirty");
   }
   document.addEventListener("input", function (event) {
-    var form = event.target && event.target.closest("form.dirty-track, .create-popover form, form[data-schedule], form[data-run-action]");
+    var form = event.target && event.target.closest("form.dirty-track, .create-popover form");
     if (form) markDirty(form);
   });
   document.addEventListener("change", function (event) {
-    var form = event.target && event.target.closest("form.dirty-track, .create-popover form, form[data-schedule], form[data-run-action]");
+    var form = event.target && event.target.closest("form.dirty-track, .create-popover form");
     if (form) markDirty(form);
   });
 
@@ -232,9 +136,7 @@ import { action, actions } from "./datastar-1.0.3.js";
   }
 
   function protectedTarget(target) {
-    return target && (target.querySelector(".select-trigger[aria-expanded=true], .row-menu[open], .switcher[open], .assignment-popover[open], .record-actions[open]") || (target.id === "project-drawer" && target.classList.contains("open")) ||
-      (target.id === "workspace-groups" && target.querySelector(".assignment-form[data-dirty='true'], .recipient-form[data-dirty='true']")) ||
-      (target.id === "run-dashboard" && target.querySelector("form[data-no-run-resume][data-dirty='true'], form[data-schedule-pending='true'], form[data-admission-choice='true']")) ||
+    return target && (target.querySelector(".select-trigger[aria-expanded=true], .row-menu[open], .switcher[open], .record-actions[open]") || (target.id === "project-drawer" && target.classList.contains("open")) ||
       (target.id === "project-record" && (target.open || target.querySelector('form[data-dirty="true"]'))));
   }
 
@@ -534,15 +436,10 @@ import { action, actions } from "./datastar-1.0.3.js";
     });
     ["model", "reasoning_effort"].forEach(function (name) {
       var input = form.querySelector("[data-checkpoint-metadata='" + name + "']");
-      if (!input || !Object.prototype.hasOwnProperty.call(checkpointMetadataOverrides, name)) return;
-      var value = checkpointMetadataOverrides[name];
-      if (!Array.from(input.options).some(function (option) { return option.value === value; })) input.add(new Option(value, value));
-      input.value = value;
-      input.closest("pl-select")?.refresh();
+      if (input && Object.prototype.hasOwnProperty.call(checkpointMetadataOverrides, name)) input.value = checkpointMetadataOverrides[name];
     });
     var metadataNotice = "External ID: " + external.source + "; Group: " + group.source + ".";
-    if (composer.dataset.filterGroupUngrouped === "true") metadataNotice += " The exact Ungrouped filter remains ungrouped and cannot be scheduled until it is removed.";
-    if (external.mixed || group.mixed) metadataNotice += " Mixed values default to no exact filter, so this checkpoint will not disappear from a guessed runner filter.";
+    if (external.mixed || group.mixed) metadataNotice += " Mixed values default to no exact filter.";
 
     if (invalid.length || tooMany) {
       warning.hidden = false;
@@ -660,38 +557,7 @@ import { action, actions } from "./datastar-1.0.3.js";
   var inspectorMedia = window.matchMedia ? window.matchMedia("(max-width: 760px)") : null;
   if (inspectorMedia) inspectorMedia.addEventListener("change", function () { configureInspector(document); });
 
-  function executionAccessKey(select) {
-    var form = select.closest('form');
-    return 'pellets-execution-access:' + new URL(form.action).pathname + ':' + form.elements.workspace_id.value;
-  }
-  // One preference belongs to the database, regardless of the displayed project
-  // or workspace. Receipt-bound recovery controls retain their captured intent.
-  var executionMode = JSON.parse(root.dataset.settings || '{}').execution_mode;
-  function restoreExecutionMode() {
-    if (!['run_one', 'drain', 'watch'].includes(executionMode)) return;
-    document.querySelectorAll('select[data-execution-mode]').forEach(function(select) {
-      if (select.value === executionMode) return;
-      select.value = executionMode;
-      select.closest('pl-select')?.refresh();
-    });
-  }
-  document.addEventListener('change', function(event) {
-    if (!event.target.matches('select[data-execution-mode]')) return;
-    var value = event.target.value;
-    if (!['run_one', 'drain', 'watch'].includes(value)) return;
-    executionMode = value;
-    saveSetting('execution_mode', value);
-    restoreExecutionMode();
-  });
-  document.addEventListener('change', function(event) {
-    if (!event.target.matches('select[aria-label="Execution access"]')) return;
-    try { localStorage.setItem(executionAccessKey(event.target), event.target.value); } catch {}
-  });
   function initialize(scope) {
-    restoreExecutionMode();
-    document.querySelectorAll('select[aria-label="Execution access"]').forEach(function(select) {
-      try { var mode = localStorage.getItem(executionAccessKey(select)); if (mode === 'automatic' || mode === 'full') select.value = mode; } catch {}
-    });
     applyTheme(root.dataset.themeChoice || "gruvbox-light");
     rememberAndMarkRows(scope);
     refreshCreationHighlights();

@@ -215,21 +215,13 @@ function reloadWithDrafts() {
     return;
   }
   try {
-	const plannerError = window.Planner?.prepareReload?.();
-	if (plannerError) throw Error(plannerError);
     // WebKit may retain an active field in a background tab without delivering
     // focusin. Prefer its actual selection, then the field preceding Reload.
     const currentFocus = focusSnapshot(document.activeElement) || lastFocus;
-    const focusedForm =
-      currentFocus &&
-      Array.from(document.forms).find(
-        (form) => formKey(form) === currentFocus.form,
-      );
     // A pointer on Reload can blur/reset a textarea's selection in WebKit.
     // Preserve the receipt captured before that default pointer action.
-    const focus = focusedForm?.closest("#planning-panel") ? null : currentFocus;
+    const focus = currentFocus;
     const drafts = Array.from(document.forms)
-      .filter((form) => !form.closest("#planning-panel"))
       .filter(
         (form) =>
           form.dataset.dirty === "true" ||
@@ -262,7 +254,7 @@ function reloadWithDrafts() {
       }));
     const scrolls = Array.from(
       document.querySelectorAll(
-        "#main,#execution,.inspector-scroll,.activity-panel",
+        "#main,.inspector-scroll",
       ),
     ).map((element) => ({
       id: element.id,
@@ -363,8 +355,8 @@ export function restoreDrafts() {
     const details = document.getElementById(id);
     if (details?.tagName === "DETAILS") details.open = true;
   }
-  // Restored choices can reveal dependent fields (for example, explicit group
-  // assignments). Reconcile presentation before returning focus and scroll.
+  // Restored choices can reveal dependent fields. Reconcile presentation
+  // before returning focus and scroll.
   window.Workbench?.initialize();
   refreshComponents();
   for (const scroll of saved.scrolls || []) {

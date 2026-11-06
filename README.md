@@ -7,9 +7,9 @@ memory in a shared local `.pellets/pellets.db`.
 
 Pellets is one CGo-free executable with SQLite embedded. It has no account,
 telemetry, cloud synchronization, plugin runtime, daemon, or required service.
-Git must be available for repository and worktree discovery. Its optional
-foreground server manages a verified, versioned Codex runtime, but
-ordinary queue, memory, and inspection use never require Codex or an account.
+Git must be available for repository and worktree discovery. Pellets never
+runs an agent itself: agents claim and finish work through `pl`, and the
+optional foreground server is a local browser view over the same database.
 
 ## Install
 
@@ -355,42 +355,24 @@ pl show foo-16
 A review checkpoint retains exactly the selected ordinary Pellets and their
 scope. CLI creation inserts it after their last active queue position; the web
 queue also supports atomic insertion before or after an explicit record. Completed
-targets are allowed. Readiness requires every selected target to be closed
-with matching durable implementation-run and verified commit evidence, even
-when implementation happened in another worktree. Queue closure alone is
-insufficient. Waiting checkpoints are skipped for unrelated eligible work.
+targets are allowed. A checkpoint is ready once every selected target is closed;
+a closed target that was later purged still counts as done. Waiting checkpoints
+are skipped by `pl next` and `pl start-next` in favor of unrelated eligible work.
 
 Checkpoint JSON adds `kind: "review_checkpoint"` and a versioned `checkpoint`
-object containing readiness, target identities, waiting reasons, and exact
-run/commit evidence. Ordinary command output is unchanged. The web queue's
-pellet menu inserts checkpoints and the checkpoint dialog shows their scope.
-Execution requires the separate checkpoint review policy; an absent policy is
-reported before dispatch. See [the CLI contract](docs/cli-spec.md#pl-add).
+object containing readiness, target identities, and waiting reasons. Ordinary
+command output is unchanged. See [the CLI contract](docs/cli-spec.md#pl-add).
 
-The inspector reads durable review outcomes for that checkpoint's exact
-implementation generation. It shows clean/findings/needs-attention status,
-partial or complete triage counts, created follow-up links, and non-creation
-dispositions. Reconnecting or running another Pellet in the same workspace
-preserves these results. Purged follow-ups retain their reference with a
-“no longer present” label; reopening the checkpoint starts a new generation.
-The web dialog can edit an open, unowned checkpoint's scope, preserving earlier
-scope and review evidence under its original generation. Remove defers the
-checkpoint reversibly; Undo restores its queue position without implying a
-successful review. See [checkpoint management](docs/checkpoint-management.md).
-The durable checkpoint outcome summary omits reviewer transcripts, commands,
-full diffs, and assessment prose. Separately, the bounded execution activity
-view can show commands and diffs actually reported while the server is running.
+A ready checkpoint is claimed like any other pellet. The agent that holds it
+reviews the selected pellets' changes (their commits carry the pellet reference
+when the agent records it), adds an ordinary follow-up pellet for each issue that
+needs fixing, and closes the checkpoint. Pellets does not run the review itself.
 
-Checkpoint execution reviews the exact commits, then independently triages
-findings against current code, repository instructions, and existing active
-Pellets. Each valid distinct issue becomes an ordinary follow-up with context
-and acceptance criteria, immediately after the checkpoint in deterministic
-order and with its exact group/external-ID. Invalid, already-fixed, stylistic,
-duplicate, and already-queued issues retain explicit dispositions. Permanent
-finding receipts prevent duplicate creation across crashes and expired add
-request IDs. Resume preserves completed triage and finishes only the remaining
-findings; closure waits for every follow-up to be durably reconciled. Reviews
-and triage do not fix code, create commits, or create another checkpoint.
+The web queue shows checkpoints as scoped rows with their readiness, members,
+and actions menu. The dialog can edit an open, unowned checkpoint's scope,
+keeping earlier scopes under their original generation. Remove defers the
+checkpoint reversibly; Undo restores its queue position. See
+[checkpoint management](docs/checkpoint-management.md).
 
 ## Manage shared group context
 
@@ -486,12 +468,8 @@ file for portable multiline input across shells. For inline text starting with
 a dash, use `--context='- item'`. For names starting with a dash, put `--` before
 the positional arguments, for example `pl --json group create -- '-draft'`.
 
-New server runs capture current group context when each pellet is admitted.
-Active and resumed runs retain that snapshot, and checkpoint reviews use each
-selected target's captured implementation context. Current CLI detail output
-may be newer than an existing run's context; it must not silently replace that
-run's requirements. The variable document follows the stable skill/help prefix
-and is not duplicated into it.
+`pl show`, `pl start`, `pl start-next`, and `pl next` include the pellet's
+current group context, so an agent receives shared requirements with the task.
 
 ## Search tasks and operate memory
 
@@ -619,23 +597,19 @@ exact port; `--port 0` lets the OS choose an available port.
 `pl server` is an optional foreground operator tool over the same resolved
 database and performs the same automatic first-use bootstrap. It listens only
 on `127.0.0.1`, uses embedded offline assets, and stops when interrupted. It
-owns the browser UI and any Codex execution it starts: closing a browser tab
-does not stop that work, while stopping the server does. It can inspect every
+never runs agents or starts work on its own. It can inspect every
 registered project, workspace, pellet state, and memory; it supports routine
 queue and memory edits with optimistic conflict detection. Purge, memory
 removal, and other irreversible actions are intentionally absent.
 
 The interface adopts [web components](docs/web-components.md) for closely matching form controls; existing composite UI patterns retain their original implementations.
 The browser uses the [Workbench layout](docs/workbench-ui.md): project and view
-switchers in the breadcrumb, Queue, Memories, and workspaces in the left sidebar,
-and execution in the right sidebar. Selecting a workspace shows its queue and
-effective group assignments. Unassigned catch-all and ungrouped work default to
-the main checkout at runtime; saved preferences are preserved. Assignment chips
-open their editor, while queue filters remain separate. The shared project queue stays available. Browsing
-filters and sorting never change execution selection. Pellet and memory details
-open in dialogs; review checkpoints appear as interactive scoped queue dividers.
-Both sidebars collapse independently. Five themes, including Gruvbox and Icy, live
-beside the bottom-right toggle and apply without losing edits or execution state.
+switchers in the breadcrumb, and Queue, Memories, Groups, and workspaces in the
+left sidebar. Selecting a workspace narrows the queue to the pellets that
+workspace has claimed; the shared project queue stays available. Pellet and
+memory details open in dialogs; review checkpoints appear as interactive scoped
+queue rows. The sidebar collapses from the status bar. Five themes, including
+Gruvbox and Icy, live beside the bottom-right toggle and apply without losing edits.
 
 Development builds (`go run ./cmd/pl server` or an unversioned `go build`) expose
 the **Design system** link and `/dev/design-system`. This interactive catalogue
@@ -647,116 +621,6 @@ with Playwright on `NODE_PATH`, like the other optional browser suites.
 
 `pl web` remains a deprecated compatibility alias with the same options and
 foreground behavior. New scripts and documentation must use `pl server`.
-
-Codex execution automatically installs the reviewed 0.160.1 runtime for macOS
-AMD64/ARM64 and Windows AMD64, independently of Homebrew, Node, PATH, or the
-Codex desktop app. Runtime compatibility is checked before claiming eligible
-work. Explicit executable overrides, cache/offline setup, authentication, updates,
-legacy settings, and Resume are documented in [managed Codex runtime](docs/codex-runtime.md).
-
-The internal [Codex stdio adapter](docs/codex-app-server.md), run preflight,
-and workspace scheduler are wired to the foreground server lifetime. Internal
-HTTP interfaces expose Run one, Drain, Watch, explicit Resume, and both stop
-actions. The browser shows each registered workspace's durable latest activity,
-phase, terminal result, and current foreground receipt; controls refresh from the
-server after every action. A separate bounded, sanitized activity projection shows
-reported file operations, source/read output, diffs, commands, and progress. It is
-not a durable transcript and is explicitly unavailable after restart or eviction.
-Preflight verifies the
-managed or explicitly overridden runtime's version, protocol, local account, normal
-workspace configuration, managed requirements, and model capabilities without
-copying credentials or starting a model turn. Prepared runs use
-`workspace-write` plus `on-request` automatic approval review, retain narrow
-access to an out-of-worktree bound Pellets database, and preserve conversations
-through thread read/resume operations. Credential-free settings are persisted
-by stable workspace identity, and one-run overrides may select an executable,
-open-ended model ID, supported reasoning effort, and
-bounded transport limits; normal Codex defaults remain valid. This does not
-introduce a second model runtime or make normal Pellets use depend on Codex.
-
-New conversations receive a deterministic Pellets skill/help prefix, followed by
-captured group context and the selected task. The focused help includes `start`
-and `group --help`, which covers all group-management operations without fetching
-any live documents. Pellets reuses the captured conversation on Resume instead of
-resending that prefix, and exposes cached-input-token telemetry only when Codex
-reports it. This stable-prefix layout is intended to make provider caching
-possible; it does not promise a cache hit or infer one when telemetry is absent.
-Pellets remains the task-planning source of truth—runs and checkpoints retain
-execution evidence, not a parallel plan or backlog.
-
-The internal execution recorder also persists attempts, Codex thread/turn IDs,
-captured settings and filters, interruption outcomes, and verified commit
-evidence. These records survive reconnects, project renames, and pellet purge;
-bounded activity retention preserves the original review target. They do not
-add another queue. Credentials and full transcripts
-remain outside Pellets. See [execution evidence](docs/data-model.md#durable-execution-evidence).
-
-The supervisor permits one active execution per canonical Git worktree across
-participating servers. Existing linked worktrees and independent projects may
-run concurrently with their own cwd and settings. This lock is separate from
-`pl start-next`; external agents that do not participate can still conflict and
-must be coordinated separately. Server shutdown stops admission, requests an
-active turn's interruption, then stops and reaps its owned Codex process family
-before releasing the lock. It never selects processes by name or terminates
-unrelated Codex sessions. Crashes or unconfirmed cleanup leave an explicit
-recovery fence with the exact database/run receipt; restarting does not replay
-work. Do not delete `pellets-execution.lock` from Git's worktree metadata.
-
-Schedules require an explicitly chosen existing workspace. Browser schedules use
-its current persisted assignments at each new claim; explicit exact group/external-ID
-filters remain frozen when supplied. Resume retains the captured selection policy. Run one completes one pellet; Drain advances until
-none are eligible; Watch waits for database changes with a 30-second recovery
-check and makes zero model calls while idle. Both repeating modes stop at a
-visible configurable limit (100 by default). Existing in-progress work needs
-explicit Resume and must match the filters. Stop after pellet lets active work
-finish; Stop now interrupts it. Only an exact successful turn, verified new
-commit, and closed target pellet permit advancement. Failures stop for attention
-without hidden retries. See [scheduler interfaces](docs/codex-app-server.md#foreground-scheduler).
-
-Run and Resume first check the runtime, sign-in, workspace, ownership, and saved
-conversation before claiming new work. If a check fails, the controls show the
-reason immediately and offer applicable recovery choices. Choosing the managed
-runtime applies to this schedule; choosing a fresh conversation preserves the
-previous attempt and existing edits. Check again retries after an external fix,
-and Cancel leaves the queue alone. Ordinary existing edits need no confirmation.
-
-Editing a pellet during implementation starts a separate Terra/max comparison
-of its old and new requirements. Substantive changes are delivered to the
-executing agent in the same conversation and verified before completion;
-cosmetic edits require no implementation restart. See
-[live edits and recovery boundaries](docs/workbench-ui.md#live-execution).
-
-Startup marks abandoned active attempts interrupted or needing attention and
-waits for explicit Resume. Resume shows the saved pellet, phase, mode, remaining
-limit, and exact filters. For ordinary implementation before finalization, Resume adopts the current HEAD
-while preserving unfinished edits and the previous attempt, and asks Codex to
-reassess the code. It checks the original worktree/branch, ownership,
-commit evidence, and saved Codex history before continuing. Missing or ambiguous
-evidence stays visible and preserved. Checkpoint recovery requires its own
-idempotent policy. An uncertain Windows crash receipt remains fenced because
-the current unnamed Job Object cannot be inspected after server death; see
-[recovery limits](docs/codex-app-server.md#startup-and-explicit-recovery).
-
-If preflight failed before a run was recorded, or `pl start-next` claimed the
-pellet without running Codex, its workspace card still offers explicit Resume.
-There is no saved conversation or durable schedule intent in this case. Choose
-a new Run one, Drain, or Watch mode and confirm its limit and exact filters;
-the form initially suggests the pellet's current metadata, independently of
-the page filters. Blank filters mean any value. Resume revalidates the exact
-owned pellet and repaired preflight before starting a new conversation.
-A reopened pellet has a new implementation revision; a completed run from its
-previous revision does not prevent this recovery or supply the new conversation.
-
-Ordinary runs preserve existing edits. Codex implements and verifies the exact
-pellet, then returns a structured result. The server checks the reported files,
-stages only those paths, creates one commit with a standalone subject and
-proportionate body proposed from the verified result, verifies it, and closes
-the pellet. Codex's implementation phase cannot commit, close, release, defer,
-select more work, or create follow-ups. Explicit finalization recovery reuses
-the persisted tree, exact full message, and existing commit without repeating
-implementation or tests. The server adds a secondary `Pellet:` trailer for local traceability.
-Legacy subject-only recovery remains supported. Verified already-satisfied
-work closes without a new commit. Unrelated staged and unstaged edits remain intact and do not block completion.
 
 Press Ctrl+C to stop (SIGTERM also requests orderly shutdown). Pellets immediately acknowledges the interrupt on stderr,
 closes live-update streams, and allows ordinary requests up to five seconds to
@@ -778,9 +642,8 @@ Pellets is deliberately a local ordered queue, not a general project manager:
 - It has no tags, multiple groups, custom statuses, task notes, event history,
   agent identity, leases, heartbeats, or background orchestration.
 - It has no cloud or Git synchronization, remote API, hosted service, daemon,
-  account system, or general plugin framework. Optional Codex execution is
-  local, foreground-server-owned supervision of the managed runtime, not a
-  persistent worker or an alternative agent integration.
+  account system, or general plugin framework. Pellets does not run agents;
+  agents use the CLI.
 - Memory is free-form keyword-searchable project knowledge, not task history,
   a dependency mechanism, or automatically generated content.
 - Workspace ownership identifies a registered Git worktree only. Two workers
@@ -806,16 +669,9 @@ The optional browser regression suite uses Playwright and a temporary database:
 `node scripts/test-web-browser.cjs` and `node scripts/test-web-workbench-browser.cjs`. Make `playwright` available on Node's module
 path (or set `NODE_PATH`), and set `PLAYWRIGHT_CHANNEL=chrome` to use installed
 Chrome instead of Playwright's Chromium. It covers the Datastar navigation,
-forms, live refresh, conflict handling, and keyboard flows. Also run
-`node scripts/test-web-recovery-browser.cjs` for authentication/config
-failure before run capture, repaired explicit Resume, server restart, and
-CLI-started ownership. This uses the compiled server and a deterministic Codex
-protocol peer in disposable repositories, without a model service or account.
-`node scripts/test-web-runtime-browser.cjs` verifies pre-claim version rejection
-and sanitized, durable Codex errors after browser/server restart.
-`node scripts/test-web-checkpoint-browser.cjs` covers durable clean/findings
-outcomes, partial triage and recovery, follow-up navigation, server restart,
-later workspace runs, narrow inspectors, and generation isolation.
+forms, live refresh, conflict handling, and keyboard flows.
+`node scripts/test-web-checkpoint-browser.cjs` covers checkpoint creation,
+readiness, scope editing, removal and restore, and narrow inspectors.
 Node and Playwright are development tools only; `pl server` serves embedded
 assets and works offline.
 
@@ -833,7 +689,6 @@ current code with disposable data:
   go build -o "$pellets_fixture/pl" ./cmd/pl
   git -C "$pellets_fixture" init -q
   cd "$pellets_fixture"
-  export PELLETS_CODEX_EXECUTABLE="$pellets_fixture/unavailable-codex"
   ./pl --json init-db
   ./pl --json add 'Disposable preview task'
   ./pl server --port 0 --no-open
@@ -842,29 +697,11 @@ current code with disposable data:
 
 Open the printed URL and use Ctrl+C in this preview's terminal to stop it.
 The temporary directory remains available for inspection; remove only that
-directory after the preview exits. Execution is intentionally unavailable in
-this preview; execution tests use the deterministic Codex peer. A new linked
+directory after the preview exits. A new linked
 worktree is not a disposable database: it shares the original repository's
 database binding. Do not run a test server from the working source checkout.
 
-### Execution and release checks
-
-The foreground execution integration is part of `go test ./...`. Its scripted
-app-server runs only in disposable Git repositories and databases and makes no
-account, network, or model call. It covers Run one, filtered Drain, idle Watch
-wakeup, linked-worktree concurrency/evidence, concise activity, questions and
-follow-ups, stop/shutdown, explicit Resume, checkpoint review, and idempotent
-finding triage. To check an installed Codex version and the real ephemeral
-thread request shape—including `workspace-write`, `on-request`, and
-`approvals_reviewer=auto_review`—without starting a model turn, opt in explicitly:
-
-```text
-PELLETS_CODEX_LIVE=1 go test ./internal/codex -run '^TestInstalledRuntime$' -v
-```
-
-Normal tests skip this check. It uses the managed runtime (or
-`PELLETS_CODEX_EXECUTABLE`) and the current OS user's account/configuration;
-Codex continues to own those credentials.
+### Release checks
 
 The cross-build script verifies `CGO_ENABLED=0` artifacts for macOS
 AMD64/ARM64 and Windows AMD64. Stable release automation uses the Go 1.26.5
@@ -926,5 +763,5 @@ After removing temporary agent worktrees, use `pl workspace prune --dry-run` to
 preview stale registrations, then `pl workspace prune` to remove them from the
 workspace list. Use `--project CODE` to select a registered project and `--json`
 for structured results. The browser offers the same operation under **All
-workspaces → Prune missing workspaces**. Existing checkouts and work needing
-attention are kept; execution history and files are preserved.
+workspaces → Prune missing workspaces**. Existing checkouts and workspaces
+holding an in-progress pellet are kept; files are never touched.

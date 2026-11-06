@@ -70,7 +70,7 @@ func TestHTTPCheckpointScopeRemoveRestoreAndStaleDraft(t *testing.T) {
 	path := "/projects/project1/checkpoints/" + cp.Reference.String()
 	form := url.Values{"_csrf": {testCSRF}, "version": {storage.PelletVersion(cp)}, "target": {a.Reference.String() + ":" + storage.PelletVersion(a), b.Reference.String() + ":" + storage.PelletVersion(b)}}
 	response := performMutation(f.handler, path+"/scope", form, testOrigin, true, "application/x-www-form-urlencoded")
-	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "Earlier scope and review history") {
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "Earlier scope history") {
 		t.Fatalf("scope save: %d %s", response.Code, response.Body.String())
 	}
 	changed, _ := f.application.Pellet(ctx, project, cp.Reference)
@@ -83,7 +83,7 @@ func TestHTTPCheckpointScopeRemoveRestoreAndStaleDraft(t *testing.T) {
 	}
 	remove := url.Values{"_csrf": {testCSRF}, "version": {storage.PelletVersion(changed)}}
 	response = performMutation(f.handler, path+"/remove", remove, testOrigin, true, "application/x-www-form-urlencoded")
-	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "Restore checkpoint") || !strings.Contains(response.Body.String(), "No review was completed") {
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "Restore checkpoint") || !strings.Contains(response.Body.String(), "Restore it to review the selected pellets") {
 		t.Fatalf("reversible removal: %d %s", response.Code, response.Body.String())
 	}
 	removed, _ := f.application.Pellet(ctx, project, cp.Reference)

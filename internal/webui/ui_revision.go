@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
-	"strings"
 	"time"
 )
 
@@ -66,8 +65,7 @@ func acceptUIRevision(response http.ResponseWriter, request *http.Request) bool 
 		return false
 	}
 	query := request.URL.Query().Get("ui_revision")
-	stream := request.URL.Path == "/events" || (strings.HasSuffix(request.URL.Path, "/activity") && request.URL.Query().Get("stream") == "1")
-	if query != "" && query != uiRevision && !stream {
+	if query != "" && query != uiRevision && request.URL.Path != "/events" {
 		writeUIRevisionChanged(response)
 		return false
 	}

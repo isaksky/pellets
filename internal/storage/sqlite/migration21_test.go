@@ -8,8 +8,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
-
-	"pellets/internal/storage"
 )
 
 // Capture raw columns so no newly added model field can normalize old evidence.
@@ -73,11 +71,8 @@ func TestProjectGroupsMigrationPreservesNamesMembershipAndHistoricalEvidence(t *
  VALUES(1,'old-chat',printf('%064d',0),1,'{"drafts":[{"id":"draft","title":"Saved draft","group":"draft-only"}]}',2460000,2460000);
  INSERT INTO planning_draft_creations VALUES(1,1,'created',3,'{"group":"Case"}','{"Group":"Case"}');
  INSERT INTO pellets_fts(rowid,title,description,external_id) SELECT rowid,title,description,external_id FROM pellets;`)
-	capture := runCapture(1, 1, 2)
 	group := "Case"
-	capture.Group = &group
-	capture.WorkspaceSelection = &storage.WorkspaceSelection{Enabled: true, Mode: "explicit", Groups: []string{group}}
-	insertLegacyContextRun(t, db, capture)
+	insertLegacyContextRun(t, db, 1, 2, &group, `{"enabled":true,"mode":"explicit","groups":["Case"],"include_ungrouped":false}`)
 	// Snapshot every old pellet column and every populated immutable record.
 	queries := []string{
 		`SELECT project_id,number,group_id,status,workspace_id,priority,created_at,updated_at,completed_at,implementation_revision FROM pellets ORDER BY project_id,number`,
@@ -92,7 +87,11 @@ func TestProjectGroupsMigrationPreservesNamesMembershipAndHistoricalEvidence(t *
 	if err = db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	db = openTestDatabase(t, path)
+	// Compare at the migration endpoint; later migrations retire some tables.
+	db, err = openWithMigrations(ctx, path, migrations[:21])
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer db.Close()
 	for i, q := range queries {
 		if got := groupMigrationRows(t, db, q); got != before[i] {

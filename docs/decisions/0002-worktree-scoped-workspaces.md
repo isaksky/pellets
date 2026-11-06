@@ -95,8 +95,8 @@ Related documents:
 
 The earlier absence of cleanup is superseded by `pl workspace prune` and the
 matching **Prune missing workspaces** UI action. Both explicitly retire confirmed
-missing linked checkouts, keeping existing paths, the main workspace, owned work,
-active schedules/execution, and unresolved recovery. Unavailable repositories are not evidence of removal. A missing enclosing
+missing linked checkouts, keeping existing paths, the main workspace, and owned
+work. Unavailable repositories are not evidence of removal. A missing enclosing
 folder is eligible only when Git’s worktree metadata is also gone. No automatic cleanup is added.
 An internal pruned marker retains historical IDs, foreign keys and paths while
 excluding retired registrations from workspace selection. Exact returning

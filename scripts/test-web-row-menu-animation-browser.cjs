@@ -90,7 +90,7 @@ async function open(page, reference) {
   await page.addInitScript(() => document.addEventListener('animationstart', event => {
     if (event.animationName === 'state-changed') event.target.getAnimations().forEach(a => { a.pause(); a.currentTime=200; });
   }, true));
-  const url = origin + '/projects/' + first.project + '/tasks?workspace=1';
+  const url = origin + '/projects/' + first.project + '/tasks';
   let revision=0;
   for (const theme of ['gruvbox-light','gruvbox-dark','light','dark','icy']) {
     for (const width of [1280,1092,390]) {

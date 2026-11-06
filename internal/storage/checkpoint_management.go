@@ -15,9 +15,8 @@ type CheckpointWriter interface {
 	RestoreWebCheckpoint(context.Context, Project, domain.PelletReference, string) (Pellet, error)
 }
 
-// CheckpointScopeHistory records the exact superseded scope and evidence.
-// Execution receipts and completed review findings remain separate immutable
-// records, indexed by their captured implementation generation.
+// CheckpointScopeHistory records the exact superseded scope, indexed by the
+// checkpoint generation it belonged to.
 type CheckpointScopeHistory struct {
 	ImplementationRevision int64             `json:"implementation_revision"`
 	Scope                  *ReviewCheckpoint `json:"scope"`

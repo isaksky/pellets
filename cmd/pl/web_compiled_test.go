@@ -52,7 +52,7 @@ func testCompiledServerStartup(t *testing.T, defaultPort bool) {
 	command := exec.Command(executable, arguments...)
 	command.Dir = nested
 	// Eager catalog warming must never discover the developer's installed runtime.
-	command.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C", "PELLETS_CODEX_EXECUTABLE="+filepath.Join(root, "unavailable-codex"))
+	command.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
 	stdout, err := command.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)

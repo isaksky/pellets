@@ -6,15 +6,13 @@ import (
 	"path/filepath"
 	"testing"
 
-	"pellets/internal/discovery"
 	"pellets/internal/domain"
-	"pellets/internal/executionlock"
 	"pellets/internal/storage"
 	"pellets/internal/storage/sqlite"
 )
 
 func TestPruneMissingWorkspaceProtections(t *testing.T) {
-	for _, scenario := range []string{"missing", "present", "symlink", "parent_missing", "parent_missing_metadata", "unremoved_metadata", "repository_missing", "schedule", "recovery", "execution", "moved", "locked"} {
+	for _, scenario := range []string{"missing", "present", "symlink", "parent_missing", "parent_missing_metadata", "unremoved_metadata", "repository_missing", "moved", "locked"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := context.Background()
 			root := t.TempDir()
@@ -41,7 +39,6 @@ func TestPruneMissingWorkspaceProtections(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			w := project.Workspaces[1]
 			switch scenario {
 			case "parent_missing_metadata", "unremoved_metadata":
 				gitdir := filepath.Join(common, "worktrees/linked")
@@ -67,28 +64,6 @@ func TestPruneMissingWorkspaceProtections(t *testing.T) {
 				err = os.Symlink("absent", filepath.Join(root, linked))
 			case "repository_missing":
 				err = os.RemoveAll(common)
-			case "schedule":
-				var lock *executionlock.Lock
-				lock, err = workspaceScheduleGuard(database, w.ID)
-				if err == nil {
-					defer lock.Close()
-				}
-			case "execution", "recovery":
-				gitdir := filepath.Join(root, "repo/.git/worktrees/linked")
-				err = os.MkdirAll(gitdir, 0700)
-				if err != nil {
-					t.Fatal(err)
-				}
-				lock, e := executionlock.Acquire(gitdir)
-				if e != nil {
-					t.Fatal(e)
-				}
-				if scenario == "execution" {
-					defer lock.Close()
-				} else {
-					err = lock.Record(executionlock.Owner{Database: database.Path, RunID: 1})
-					lock.Close()
-				}
 			}
 			if err != nil {
 				t.Fatal(err)
@@ -122,52 +97,5 @@ func TestPruneMissingWorkspaceProtections(t *testing.T) {
 				t.Fatalf("registration: %+v %v", current, err)
 			}
 		})
-	}
-}
-
-func TestPruneProtectsWaitingSchedule(t *testing.T) {
-	s, request, _ := schedulerFixture(t, installSupervisorPeer(t), "success")
-	ctx := context.Background()
-	db, err := sqlite.OpenProjectDatabase(ctx, s.options.Database.Path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	linked := filepath.Join(t.TempDir(), "missing-agent")
-	gitForExecutionTest(t, s.options.Database.Root, "worktree", "add", "--detach", linked)
-	identity, err := discovery.FindGitIdentity(ctx, linked)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rootPath, err := discovery.NormalizeLocalPath(s.options.Database.Root, identity.WorkTreeRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	gitDir, err := discovery.NormalizeLocalPath(s.options.Database.Root, identity.GitDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	p, _, err := db.RegisterProject(ctx, storage.ProjectRegistration{Code: request.Selected.Project.Code, GitCommonDir: request.Selected.Project.GitCommonDir, WorkspaceRoot: rootPath, GitDir: gitDir})
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Selected = storage.ResolvedProject{Project: p, Workspace: p.Workspaces[len(p.Workspaces)-1]}
-	filter := "no-matching-work"
-	request.ExternalID = &filter
-	request.Mode = "watch"
-	handle := startSchedule(t, s, request)
-	awaitScheduleState(t, handle, "waiting")
-	if err := os.RemoveAll(linked); err != nil {
-		t.Fatal(err)
-	}
-	result, err := PruneWorkspaces(ctx, s.options.Database, p, db, false)
-	if err != nil || len(result.Pruned) != 0 {
-		t.Fatalf("waiting schedule pruned: %+v %v", result, err)
-	}
-	handle.StopNow()
-	awaitSchedule(t, handle)
-	result, err = PruneWorkspaces(ctx, s.options.Database, p, db, false)
-	if err != nil || len(result.Pruned) != 1 {
-		t.Fatalf("stopped schedule protected: %+v %v", result, err)
 	}
 }

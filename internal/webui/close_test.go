@@ -12,7 +12,7 @@ import (
 )
 
 func TestClosePelletReturnsQueueWithoutInspector(t *testing.T) {
-	for _, query := range []string{"", "?status=all&sort=title&direction=desc&workspace=1&execution=1&q=pellet"} {
+	for _, query := range []string{"", "?status=all&sort=title&direction=desc&workspace=1&q=pellet"} {
 		t.Run(query, func(t *testing.T) {
 			f := newHandlerFixture(t, 1)
 			project := f.projects[0]

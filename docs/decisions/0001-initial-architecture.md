@@ -77,7 +77,7 @@ Do not implement:
 - dependencies, edges, blocking, graphs, epics, subtasks, or milestones;
 - multi-agent assignment, PID ownership, claiming, leases, or orchestration;
 - tags, multiple groups per pellet, group hierarchy, task notes, or an automatic task event/history table;
-- a daemon, account, network requirement, cloud synchronization, or automatic Git synchronization; a foreground loopback server and optional Codex supervision are governed narrowly by ADR 0005;
+- a daemon, account, network requirement, cloud synchronization, or automatic Git synchronization; a foreground loopback server is governed narrowly by ADR 0005 and ADR 0006;
 - committing the database to Git;
 - plugins or custom workflow machinery.
 

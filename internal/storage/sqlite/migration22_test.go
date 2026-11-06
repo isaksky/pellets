@@ -3,23 +3,18 @@ package sqlite
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"pellets/internal/storage"
 )
 
-// Write a pre-capture fixture using its historical columns, not today's API.
-func insertLegacyContextRun(t *testing.T, db *sql.DB, capture storage.RunCapture) {
+// Write a historical run using its old columns; the Go execution model no
+// longer exists, so fixtures are raw SQL against the pre-removal schema.
+func insertLegacyContextRun(t *testing.T, db *sql.DB, projectID, number int64, group *string, selection string) {
 	t.Helper()
-	settings, _ := json.Marshal(capture.Settings)
-	prefix, _ := json.Marshal(capture.PromptPrefix)
-	routing, _ := json.Marshal(capture.WorkspaceSelection)
 	_, err := db.Exec(`INSERT INTO execution_runs(project_id,workspace_id,pellet_number,attempt,mode,settings_json,prompt_prefix_json,starting_head,external_id,group_id,workspace_selection_json,pellet_title,pellet_description,phase,state,outcome,revision,created_at,updated_at,finished_at,implementation_revision)
- SELECT project_id,workspace_id,number,1,'run_one',?,?,?,?,?,?,title,description,'implementation','interrupted','unknown',1,'2026-01-01T00:00:00.000000000Z','2026-01-01T00:00:00.000000000Z','2026-01-01T00:00:00.000000000Z',implementation_revision FROM pellets WHERE project_id=? AND number=?`, string(settings), string(prefix), capture.StartingHead, capture.ExternalID, capture.Group, string(routing), capture.ProjectID, capture.PelletNumber)
+ SELECT project_id,workspace_id,number,1,'run_one','{}','{"template_version":"test-prefix"}',?,NULL,?,?,title,description,'implementation','interrupted','unknown',1,'2026-01-01T00:00:00.000000000Z','2026-01-01T00:00:00.000000000Z','2026-01-01T00:00:00.000000000Z',implementation_revision FROM pellets WHERE project_id=? AND number=?`, strings.Repeat("a", 40), group, selection, projectID, number)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +43,7 @@ func legacyExecutionProjection(t *testing.T, db *sql.DB) string {
 	return `SELECT ` + strings.Join(columns, ",") + ` FROM execution_runs ORDER BY run_id`
 }
 
-func TestExecutionGroupContextMigrationRetainsLegacyRecovery(t *testing.T) {
+func TestExecutionGroupContextMigrationRetainsLegacyEvidence(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "v21.db")
 	db, err := openWithMigrations(ctx, path, migrations[:21])
@@ -58,29 +53,23 @@ func TestExecutionGroupContextMigrationRetainsLegacyRecovery(t *testing.T) {
 	mustInsertProjectAndWorkspace(t, db, 1, 1, "one", "one")
 	mustInsertPellet(t, db, 1, 1, "in_progress", intPtr(1), intPtr(1024), nil)
 	mustExec(t, db, `UPDATE pellets SET group_id='current'; UPDATE groups SET context='never invent this historical context'; INSERT INTO pellets_fts(rowid,title,description,external_id) SELECT rowid,title,description,external_id FROM pellets`)
-	insertLegacyContextRun(t, db, runCapture(1, 1, 1))
+	insertLegacyContextRun(t, db, 1, 1, nil, "null")
 	query := legacyExecutionProjection(t, db)
 	before := groupMigrationRows(t, db, query)
 	db.Close()
-	repo, err := OpenExecutionRunDatabase(ctx, path)
+	db, err = openWithMigrations(ctx, path, migrations[:22])
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer repo.Close()
-	if after := groupMigrationRows(t, repo.db, query); after != before {
+	defer db.Close()
+	if after := groupMigrationRows(t, db, query); after != before {
 		t.Fatal("migration changed original execution evidence")
 	}
-	run, err := repo.ReadExecutionRun(ctx, 1)
-	if err != nil || run.GroupContext.Version != 1 || run.GroupContext.State != "legacy" || run.GroupContext.Group != nil {
-		t.Fatalf("legacy snapshot: %+v %v", run.GroupContext, err)
+	var snapshot string
+	if err := db.QueryRow(`SELECT group_context_json FROM execution_runs WHERE run_id=1`).Scan(&snapshot); err != nil || snapshot != `{"version":1,"state":"legacy","group":null}` {
+		t.Fatalf("legacy snapshot: %q %v", snapshot, err)
 	}
-	capture := run.RunCapture
-	capture.ResumeFrom = &run.ID
-	resumed, err := repo.CreateExecutionRun(ctx, capture)
-	if err != nil || resumed.GroupContext != run.GroupContext {
-		t.Fatalf("legacy resume invented context: %+v %v", resumed.GroupContext, err)
-	}
-	if _, err := repo.db.Exec(`UPDATE execution_runs SET group_context_json='{"version":1,"state":"ungrouped","group":null}' WHERE run_id=1`); err == nil {
+	if _, err := db.Exec(`UPDATE execution_runs SET group_context_json='{"version":1,"state":"ungrouped","group":null}' WHERE run_id=1`); err == nil {
 		t.Fatal("historical snapshot could be overwritten")
 	}
 }

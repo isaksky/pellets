@@ -4,7 +4,7 @@ Implement Pellets as small vertical slices. Each milestone must leave the execut
 
 The product boundary is in [project-goals.md](project-goals.md), architecture in [architecture.md](architecture.md), schema in [data-model.md](data-model.md), and public command contract in [cli-spec.md](cli-spec.md).
 
-## Core first-release scope and authorized server extension
+## Core first-release scope
 
 The first release includes:
 
@@ -22,12 +22,10 @@ The first release includes:
 - human output by default and explicit compact versioned JSON;
 - embedded forward database migrations;
 - a database-independent installer for one embedded portable Pellets Agent Skill shared by Codex and Claude;
-- the narrowly scoped server-execution slices below: durable per-run state, foreground lifecycle ownership, installed-Codex supervision, and explicit review checkpoints.
+- explicit review checkpoints that agents claim once their selected pellets are closed.
 
-The inspector and command rename are complete before execution work begins. The
-execution slices are deliberately planned follow-on milestones, not behavior
-provided by the rename alone. Anything outside this list is deferred unless
-required to satisfy an invariant or acceptance test.
+Anything outside this list is deferred unless required to satisfy an invariant
+or acceptance test.
 
 ## Milestone 0: executable and contract harness
 
@@ -163,7 +161,7 @@ Acceptance criteria:
 - `--approved-only` excludes unapproved results.
 - Pellet lifecycle and purge never mutate memory.
 - Removing memory requires `--yes` and removes its FTS row atomically.
-- No network, model, vector, embedding, or automatic memory creation code exists in queue/memory operations. Explicit execution may download its pinned verified Codex runtime.
+- No network, model, vector, embedding, or automatic memory creation code exists in queue/memory operations.
 
 ## Milestone 7: purge, migrations, and recovery behavior
 
@@ -202,8 +200,7 @@ Acceptance criteria:
 ## Milestone 8a: canonical server command boundary
 
 Rename the inspector entrypoint to `pl server` while retaining `pl web` as a
-deprecated compatibility alias. This slice changes no execution protocol and
-does not add a Codex runner.
+deprecated compatibility alias.
 
 Acceptance criteria:
 
@@ -212,79 +209,21 @@ Acceptance criteria:
 - The alias preserves port selection, `--no-open`, project selection, listener
   URL on stdout, loopback Host/Origin/CSRF protections, offline assets, and
   foreground interruption behavior.
-- The server remains usable without Codex installed or authenticated.
 
-## Milestone 8b: durable server-run model
+## Milestones 8b–8d: superseded server execution
 
-Add a migration and a small application/storage boundary for durable
-server-supervised run records. This is not a general event stream, task history,
-agent identity system, lease, or background job table.
+Milestones 8b–8d added durable server-run records, foreground Codex
+supervision, and Codex-run review checkpoints. [ADR 0006](decisions/0006-remove-server-execution.md)
+removed them. Review checkpoints remain as a claimable pellet kind:
 
-Acceptance criteria:
-
-- A run records only the selected registered worktree, optional pellet/context
-  linkage, concise activity, state, and explicit stop/interruption outcome.
-- Database constraints and application transitions permit at most one active
-  run per worktree while preserving the existing one-in-progress-pellet rule.
-- Restarted servers display interrupted/completed records but never resume a
-  run automatically. Normal queue and memory operations still work with no
-  Codex binary or credentials.
-- Migration rollback, concurrent active-run attempts, state transitions, and
-  compact record rendering have real-SQLite and compiled-command coverage.
-
-## Milestone 8c: foreground Codex supervision
-
-Implement the optional runner as a child owned by the foreground server. It
-uses the installed Codex runtime rather than creating credentials,
-configuration, instructions, tools, a worktree, or a second integration.
-
-Acceptance criteria:
-
-- Starting a run is explicit. The server reports a clear actionable failure
-  when Codex is unavailable or unauthenticated, without degrading queue,
-  memory, or inspector use.
-- Credential-free settings persist by stable workspace identity with
-  optimistic conflict detection, while one-run overlays cover the
-  executable, optional open-ended model ID, optional runtime-validated effort,
-  and bounded transport limits. Normal installed defaults remain available and
-  `gpt-5.6-sol`/`high` is offered as a preset rather than forced.
-- Account, effective cwd configuration, managed requirements, and paged model
-  capabilities are read through app-server. Codex retains all credential
-  storage and refresh; Pellets retains neither account email nor raw config.
-- Closing a browser tab does not stop a run. Server cancellation stops every
-  child it owns, waits for bounded cleanup, records the outcome, and leaves no
-  daemon, separate persistent worker, remote listener, or automatic restart.
-- Questions, steering, stopping, and explicit resume are distinct user actions;
-  no restart or reconnect path silently resumes interrupted work.
-- The default automatic approval mode is `REVIEW`, represented by the verified
-  `workspace-write`, `on-request`, and `approvals_reviewer=auto_review` runtime
-  settings. Tests reject blanket approval, disabled-sandbox configuration, and
-  managed-policy conflicts. An out-of-worktree bound database receives only
-  its immediate directory as an additional writable root.
-- Deterministic fake child processes may test lifecycle edges, while an
-  installed-runtime integration check verifies the actual invocation/config
-  contract without requiring Codex for ordinary test runs.
-
-## Milestone 8d: scoped review checkpoints
-
-Add narrow review checkpoints for server-supervised work. They are separate
-Codex review contexts, not a Git UI, pull-request workflow, dependency graph,
-or general workflow framework.
-
-Acceptance criteria:
-
-- A checkpoint requires explicit scope and records only its relationship to the
-  run and concise outcome; normal work remains test → commit → close.
-- Review starts through installed app-server `review/start`, inline in an
-  empty seed thread rather than implementation history. It snapshots each
-  selected commit independently and cannot change the run's worktree or
-  silently alter queue lifecycle state.
-- Focused follow-up pellets are deduplicated before creation and retain the
-  ordinary queue model; no dependency, parent/child, or epic edge is stored.
-- Tests cover scope validation, separate-context construction, exact
-  noncontiguous selection, missing objects, clean/findings results, side-effect
-  detection, cancellation/resume, duplicate follow-up prevention, interrupted
-  cleanup, and unchanged ordinary queue semantics.
+- A checkpoint requires explicit scope and is ready once every selected pellet
+  is closed; a purged target counts as done.
+- The agent that claims it reviews the targets' commits, adds focused follow-up
+  pellets with ordinary queue semantics, and closes it. No dependency,
+  parent/child, or epic edge is stored, and Pellets records no review findings.
+- Tests cover scope validation, exact noncontiguous selection, readiness by
+  target status, scope edits and history, removal/restore, and unchanged
+  ordinary queue semantics.
 
 ## Milestone 9: portable agent skill installer
 
@@ -360,10 +299,6 @@ Invoke the compiled skill installer in temporary home and repository fixtures wi
 - Reads during a write and bounded busy-timeout behavior.
 - Query-only server reads, pinned `data_version` monitoring, multiple/slow SSE clients, burst coalescing, disconnected recovery, zero-client idling, and graceful shutdown.
 - Concurrent server edits, current/foreign workspace lifecycle controls, memory text/FTS replacement, security headers/CSRF/origin rejection, and compiled foreground command startup/interruption.
-- Run-record migration/rollback, one-active-run-per-worktree races, explicit
-  stop/interruption persistence, browser-close independence, server-stop child
-  cleanup, Codex availability/configuration failures, `REVIEW` approval, and
-  scoped-review follow-up deduplication.
 - Two independent processes racing from the same old schema version, with the lock waiter applying nothing twice.
 - Independent activity in different projects sharing the same SQLite file.
 
@@ -407,7 +342,7 @@ Because hands-on Windows testing is unavailable, Windows-specific integration te
 | Database is accidentally committed. | Use local Git exclude, check tracking during `init-db` and bootstrap, document local-only storage. |
 | FTS derived rows drift. | Explicit same-transaction maintenance plus a tested rebuild command/path. |
 | Project code changes invalidate textual references. | Preserve former codes as direct stable-project redirects, resolve them everywhere, and emit the current canonical code. |
-| Group grows into an epic or tag subsystem. | Keep one optional membership per pellet and exact-name filters. Shared Markdown context does not add hierarchy, dependencies, or execution permissions. |
+| Group grows into an epic or tag subsystem. | Keep one optional membership per pellet and exact-name filters. Shared Markdown context does not add hierarchy, dependencies, or permissions. |
 | Julian floating-point timestamps surprise API users. | Keep storage internal and render stable UTC RFC 3339 timestamps. |
 | Scope expands toward Beads. | Require a decision record for new core concepts and enforce explicit non-goals. |
 
@@ -415,9 +350,7 @@ Because hands-on Windows testing is unavailable, Windows-specific integration te
 
 - dependencies, blocking, graphs, epics, subtasks, and milestones;
 - agent accounts, PID/session ownership, claiming, leases, heartbeats, expiry,
-  assignment history, and general orchestration; the narrow foreground
-  server-run records and supervision described in milestones 8b–8d are not
-  this category;
+  assignment history, general orchestration, and in-server agent execution;
 - tags, separate notes, and automatic task history;
 - multiple groups per pellet or group hierarchy;
 - archive state and arbitrary task deletion;
@@ -443,8 +376,8 @@ Before each release, verify:
 - `next` is read-only and resumes only the current workspace; `start-next` is the atomic begin-work path;
 - the database supports several projects but pellet numbers are project-local;
 - one logical repository has shared project state across worktrees, at most one worker is assumed per worktree, and each workspace owns at most one in-progress pellet;
-- no schema or prose invents an agent/PID/session/lease/heartbeat/expiry ownership model; narrowly defined durable server-run records remain limited to milestones 8b–8d;
+- no schema or prose invents an agent/PID/session/lease/heartbeat/expiry ownership model or server-run records;
 - memory has no task foreign key and uses FTS5 only;
-- no core behavior needs external network access or a vector capability; the optional server inspector uses loopback only; explicit execution alone may fetch a pinned, verified official Codex runtime;
+- no core behavior needs external network access or a vector capability; the optional server inspector uses loopback only;
 - the database is never part of a Git synchronization workflow;
 - JSON v1 fixtures and exit codes match [cli-spec.md](cli-spec.md).

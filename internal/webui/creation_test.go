@@ -8,7 +8,7 @@ import (
 )
 
 func TestOrdinaryCreationReturnsQueueAndExactReceipt(t *testing.T) {
-	for _, query := range []string{"", "?q=unmatched&status=maybe_later&sort=title&direction=desc&workspace=1&execution=1"} {
+	for _, query := range []string{"", "?q=unmatched&status=maybe_later&sort=title&direction=desc&workspace=1"} {
 		t.Run(query, func(t *testing.T) {
 			f := newHandlerFixture(t, 1)
 			form := url.Values{"_csrf": {testCSRF}, "request_id": {"ordinary-create"}, "title": {"Created once"}, "description": {"Draft"}, "external_id": {""}, "group": {""}, "status": {"open"}}
@@ -32,7 +32,7 @@ func TestOrdinaryCreationReturnsQueueAndExactReceipt(t *testing.T) {
 					t.Fatalf("creation destination = %v, %v", location, err)
 				}
 				if query != "" {
-					for key, value := range map[string]string{"q": "unmatched", "status": "maybe_later", "sort": "title", "direction": "desc", "workspace": "1", "execution": "1"} {
+					for key, value := range map[string]string{"q": "unmatched", "status": "maybe_later", "sort": "title", "direction": "desc", "workspace": "1"} {
 						if location.Query().Get(key) != value {
 							t.Fatalf("lost %s: %v", key, location)
 						}

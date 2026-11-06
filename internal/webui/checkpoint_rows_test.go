@@ -11,64 +11,34 @@ import (
 	"pellets/internal/storage"
 )
 
-func TestCheckpointRowSeparatesReadinessActivityAndCompletion(t *testing.T) {
-	pending := storage.CheckpointOutcome{Status: "pending", Triage: "not_started"}
-	running := storage.CheckpointOutcome{RunID: 7, RunState: "running", RunPhase: "review", Status: "running"}
-	clean := storage.CheckpointOutcome{RunID: 7, RunState: "completed", ReviewCompleted: true, Status: "clean", Triage: "complete"}
-	partial := storage.CheckpointOutcome{RunID: 7, RunState: "running", RunPhase: "review", ReviewCompleted: true, Status: "findings", Triage: "partial", Findings: 3, Assessed: 1}
-	findings := clean
-	findings.Status, findings.Findings, findings.Assessed = "findings", 6, 6
-	findings.Dispositions = []storage.CheckpointDisposition{{Decision: "valid"}, {Decision: "existing"}, {Decision: "duplicate"}, {Decision: "already_fixed"}, {Decision: "invalid"}, {Decision: "stylistic"}}
+func TestCheckpointRowStatusFollowsLifecycleAndReadiness(t *testing.T) {
+	waiting := []storage.ReviewTarget{{Reason: "ready"}, {Reason: "target_incomplete"}}
 	cases := []struct {
-		name                 string
-		status               domain.PelletStatus
-		outcome              storage.CheckpointOutcome
-		live, ready, removed bool
-		want                 string
+		name           string
+		status         domain.PelletStatus
+		ready, removed bool
+		owner          string
+		want           string
 	}{
-		{"ready", domain.PelletOpen, pending, false, true, false, "Ready"},
-		{"waiting", domain.PelletOpen, pending, false, false, false, "Scope changed"},
-		{"idle claim", domain.PelletInProgress, pending, false, true, false, "Not running"},
-		{"live", domain.PelletInProgress, running, true, true, false, "Reviewing"},
-		{"orphaned running receipt", domain.PelletInProgress, running, false, true, false, "Needs attention"},
-		{"checking findings", domain.PelletInProgress, partial, true, true, false, "Checking findings"},
-		{"stopped partial", domain.PelletInProgress, partial, false, true, false, "Needs attention"},
-		{"successful clean", domain.PelletClosed, clean, false, true, false, "Reviewed with no issues"},
-		{"distinct dispositions", domain.PelletClosed, findings, false, true, false, "Reviewed with 1 follow-up"},
-		{"closed without evidence", domain.PelletClosed, pending, false, true, false, "Closed without review"},
-		{"removed", domain.PelletMaybeLater, pending, false, true, true, "Removed"},
-		{"deferred", domain.PelletMaybeLater, pending, false, true, false, "Deferred"},
-	}
-	for _, state := range []string{"interrupted", "needs_attention", "awaiting_input", "failed"} {
-		o := running
-		o.RunState, o.NeedsAttention = state, true
-		cases = append(cases, struct {
-			name                 string
-			status               domain.PelletStatus
-			outcome              storage.CheckpointOutcome
-			live, ready, removed bool
-			want                 string
-		}{state, domain.PelletInProgress, o, true, true, false, "Needs attention"})
+		{"ready", domain.PelletOpen, true, false, "", "Ready"},
+		{"waiting", domain.PelletOpen, false, false, "", "Waiting for 1 pellet"},
+		{"claimed", domain.PelletInProgress, true, false, "linked", "Reviewing"},
+		{"claimed without name", domain.PelletInProgress, true, false, "", "Reviewing"},
+		{"closed", domain.PelletClosed, true, false, "", "Reviewed"},
+		{"removed", domain.PelletMaybeLater, true, true, "", "Removed"},
+		{"deferred", domain.PelletMaybeLater, true, false, "", "Deferred"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			p := storage.Pellet{Status: tc.status, Checkpoint: &storage.ReviewCheckpoint{Ready: tc.ready, Removed: tc.removed, Targets: []storage.ReviewTarget{{Reason: "ready"}, {Reason: "scope_changed"}, {Reason: "evidence_missing"}}}}
-			label, help := checkpointRowStatus(p, makeCheckpointOutcomeView(tc.outcome, "test", nil, storage.WebPelletSort{}), tc.live)
+			p := storage.Pellet{Status: tc.status, Checkpoint: &storage.ReviewCheckpoint{Ready: tc.ready, Removed: tc.removed, Targets: waiting}}
+			label, help := checkpointRowStatus(p, tc.owner)
 			if label != tc.want || help == "" {
 				t.Fatalf("label=%q help=%q; want %q", label, help, tc.want)
 			}
+			if tc.owner != "" && !strings.Contains(help, tc.owner) {
+				t.Fatalf("owner missing from help %q", help)
+			}
 		})
-	}
-	// Recorded clean findings do not imply that final reconciliation succeeded.
-	for _, state := range []string{"running", "interrupted", "completed"} {
-		o := clean
-		o.RunState = state
-		o.NeedsAttention = state == "interrupted"
-		o.Triage = "partial"
-		label, _ := checkpointRowStatus(storage.Pellet{Status: domain.PelletInProgress, Checkpoint: &storage.ReviewCheckpoint{}}, makeCheckpointOutcomeView(o, "test", nil, storage.WebPelletSort{}), true)
-		if strings.Contains(label, "Reviewed") {
-			t.Fatalf("unfinished triage marked successful: %s", label)
-		}
 	}
 }
 
@@ -132,17 +102,16 @@ func TestReviewQueueCountsAndHiddenScope(t *testing.T) {
 func TestCheckpointReadinessExplainsEachBlocker(t *testing.T) {
 	for _, tc := range []struct {
 		reasons []string
+		ready   bool
 		label   string
 		phrases []string
 	}{
-		{[]string{"target_incomplete"}, "Waiting for 1 pellet", []string{"completion"}},
-		{[]string{"target_incomplete", "target_incomplete"}, "Waiting for 2 pellets", []string{"2 selected pellets"}},
-		{[]string{"evidence_missing"}, "Evidence missing", []string{"implementation evidence"}},
-		{[]string{"target_missing"}, "Target unavailable", []string{"unavailable", "update scope"}},
-		{[]string{"scope_changed", "scope_changed", "evidence_missing", "target_incomplete"}, "Scope changed", []string{"2 selected pellets", "saved review scope", "implementation evidence", "completion"}},
-		{[]string{"unknown"}, "Review not ready", []string{"could not be confirmed"}},
+		{[]string{"ready", "target_missing"}, true, "Ready", []string{"closed"}},
+		{[]string{"target_incomplete"}, false, "Waiting for 1 pellet", []string{"1 selected pellet is closed"}},
+		{[]string{"target_incomplete", "target_incomplete", "ready"}, false, "Waiting for 2 pellets", []string{"2 selected pellets are closed"}},
+		{[]string{"unknown"}, false, "Review not ready", []string{"could not be confirmed"}},
 	} {
-		cp := &storage.ReviewCheckpoint{}
+		cp := &storage.ReviewCheckpoint{Ready: tc.ready}
 		for _, reason := range tc.reasons {
 			cp.Targets = append(cp.Targets, storage.ReviewTarget{Reason: reason})
 		}

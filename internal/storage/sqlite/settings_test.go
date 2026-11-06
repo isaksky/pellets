@@ -6,8 +6,24 @@ import (
 	"testing"
 )
 
+func webFixture(t *testing.T) (pelletRepositoryFixture, *WebReader, *WebWriter) {
+	t.Helper()
+	f := newPelletRepositoryFixture(t)
+	reader, err := OpenWebReader(context.Background(), f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { reader.Close() })
+	writer, err := OpenWebWriter(context.Background(), f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { writer.Close() })
+	return f, reader, writer
+}
+
 func TestSettingsPersistenceAndIndependentWrites(t *testing.T) {
-	f, reader, writer := planningFixture(t)
+	f, reader, writer := webFixture(t)
 	ctx := context.Background()
 	if err := writer.SaveSetting(ctx, "theme", "icy", false); err != nil {
 		t.Fatal(err)
@@ -16,7 +32,7 @@ func TestSettingsPersistenceAndIndependentWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	var wg sync.WaitGroup
-	for key, value := range map[string]string{"navigation_visible": "false", "execution_visible": "true", "right_panel_tab": "plan", "execution_mode": "watch"} {
+	for key, value := range map[string]string{"navigation_visible": "false", "navigation_width": "200"} {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -35,16 +51,16 @@ func TestSettingsPersistenceAndIndependentWrites(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if settings["theme"] != "icy" || settings["navigation_visible"] != "false" || settings["right_panel_tab"] != "plan" || settings["execution_mode"] != "watch" || len(settings) != 5 {
+	if settings["theme"] != "icy" || settings["navigation_visible"] != "false" || settings["navigation_width"] != "200" || len(settings) != 3 {
 		t.Fatalf("settings: %#v", settings)
 	}
-	for key, value := range map[string]string{"theme": "unknown", "credentials": "secret", "execution_visible": "yes", "execution_mode": "invalid"} {
+	for key, value := range map[string]string{"theme": "unknown", "credentials": "secret", "navigation_visible": "yes", "execution_visible": "true", "execution_mode": "watch", "right_panel_tab": "plan"} {
 		if err := writer.SaveSetting(ctx, key, value, false); err == nil {
 			t.Fatalf("accepted %s=%s", key, value)
 		}
 	}
 	values, err := reader.ReadSettings(ctx)
-	if err != nil || len(values) != 5 {
+	if err != nil || len(values) != 3 {
 		t.Fatalf("invalid write changed settings: %#v %v", values, err)
 	}
 }

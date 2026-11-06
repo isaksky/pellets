@@ -44,6 +44,11 @@ async function measure(page, scene, build) {
   if (scene.endsWith('-record-actions') || scene.endsWith('-checkpoint-scope'))
     await page.locator('#record-dialog input[name=title]').evaluate(input => input.setSelectionRange(input.value.length, input.value.length));
   await page.screenshot({path: path.join(temporary, `${build}-${scene}.png`), animations: 'disabled', caret: 'hide'});
+  // Older baselines include controls retired with server execution (ADR 0006).
+  // Hide them after the screenshot so the remaining layout is compared exactly.
+  if (build === 'before') await page.evaluate(() => {
+    for (const el of document.querySelectorAll('[data-open-execution], #toggle-execution, [data-project-settings], .workspace-execution-state')) el.style.setProperty('display', 'none', 'important');
+  });
   // The requested creation redesign changes this form's geometry and visible
   // fields. Verify that exact surface separately; keep strict comparisons for
   // every surrounding control and all other forms.
@@ -61,7 +66,7 @@ async function measure(page, scene, build) {
     const selector = menu.querySelector('.select-trigger');
     const box = el => {const r = el.getBoundingClientRect();return {width:r.width,height:r.height};};
     return {menu:box(menu), selector:box(selector), value:selector?.innerText.trim(),
-      items:[...menu.querySelectorAll(':scope > a, .action-row > form > button')].map(el => el.textContent.trim())};
+      items:[...menu.querySelectorAll(':scope > a, .action-row > form > button')].filter(el => el.getClientRects().length).map(el => el.textContent.trim())};
   });
   // The emphasis audit intentionally removes duplicate source labels and
   // collapses secondary memory metadata. Screenshots above show the delivered
@@ -134,16 +139,18 @@ async function measure(page, scene, build) {
   // The new, feature-owned preference row intentionally increases form height.
   // Capture its real geometry in the screenshot and separately verify that
   // removing exactly that addition restores every original control unchanged.
-  executionPreferences[build+'-'+scene] = await page.evaluate(() => [...document.querySelectorAll('[data-execution-preferences]')].filter(el=>el.checkVisibility()).map(el=>({
+  // Model preferences changed from catalog selectors to free-text inputs after
+  // server execution was removed (ADR 0006). Check that row on its own.
+  executionPreferences[build+'-'+scene] = await page.evaluate(selector => [...document.querySelectorAll(selector)].filter(el=>el.checkVisibility()).map(el=>({
     width:el.getBoundingClientRect().width,height:el.getBoundingClientRect().height,
-    fields:[...el.querySelectorAll('select')].map(s=>s.name),
-    fits:[...el.querySelectorAll('.select-trigger')].every(s=>{const b=s.getBoundingClientRect();return b.x>=0&&b.right<=innerWidth+1;})
-  })));
+    fields:[...el.querySelectorAll('select[name],input[name]')].map(s=>s.name),
+    fits:[...el.querySelectorAll('.select-trigger,input[name]')].every(s=>{const b=s.getBoundingClientRect();return b.x>=0&&b.right<=innerWidth+1;})
+  })), '[data-execution-preferences], .form-grid:has(> label [name=model])');
   for(const row of executionPreferences[build+'-'+scene]) {
     assert.deepEqual(row.fields,['model','reasoning_effort']);
     assert.ok(row.width>0&&row.height>0&&row.fits,scene+': preference row must fit');
   }
-  await page.evaluate(()=>{for(const el of document.querySelectorAll('[data-execution-preferences]')){el.dataset.parityDisplay=el.style.display;el.style.display='none';}});
+  await page.evaluate(selector=>{for(const el of document.querySelectorAll(selector)){el.dataset.parityDisplay=el.style.display;el.style.display='none';}}, '[data-execution-preferences], .form-grid:has(> label [name=model])');
   // Screenshots above retain the delivered spacing. The dedicated spacing suite
   // checks long labels, six widths, hit targets and expanded menus. For parity
   // of preexisting controls, reverse only the two shared spacing changes here:
@@ -201,9 +208,24 @@ async function measure(page, scene, build) {
   }, interactionStyles[scene]);
   results[build][scene] = await page.evaluate(() => {
     const closed = Array.from(document.querySelectorAll('details:not([open])'));
-    const selectors = 'button, input:not([type=hidden]):not(.select-native), textarea, select:not(.select-native), label, summary, dialog[open], .task-row, .checkpoint-row, .memory-card, .section-heading, #main, #right-panel, #project-drawer, .plan-tabs, .create-popover[open] > form, .filter-fields:popover-open, .select-popover, .select-value, .select-chevron, .inspector > header, .dialog-footer';
+    const selectors = 'button, input:not([type=hidden]):not(.select-native), textarea, select:not(.select-native), label, summary, dialog[open], .task-row, .checkpoint-row, .memory-card, .section-heading, #main, #project-drawer, .create-popover[open] > form, .filter-fields:popover-open, .select-popover, .select-value, .select-chevron, .inspector > header, .dialog-footer';
+    // Controls retired with server execution (ADR 0006) exist only in older
+    // baselines: the execution sidebar and its toggle, the workspace routing
+    // settings button, and execution state labels in workspace navigation.
+    const retired = el => el.closest('#right-panel, #toggle-execution, [data-project-settings], .workspace-execution-state');
+    // The inspector's review section no longer shows run outcomes or follow-ups,
+    // so it is shorter. Measure dialog content after it from the scope-management
+    // block that follows; the section itself is covered by the checkpoint suite.
+    const management = document.querySelector('#record-dialog .checkpoint-management');
+    // The scope editor's help text was also shortened; anchor the scope
+    // choices and everything after them to the choices themselves.
+    const choices = management?.querySelector('.checkpoint-scope-options');
+    const follows = (anchor, el) => anchor.contains(el) || (anchor.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
+    const reviewSectionShift = el => !management || !el.closest('.inspector-scroll') ? 0
+      : choices?.getClientRects().length && follows(choices, el) ? choices.getBoundingClientRect().y
+      : follows(management, el) ? management.getBoundingClientRect().y : 0;
     return Array.from(document.querySelectorAll(selectors))
-      .filter(el => !el.closest('.checkpoint-row') && el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden' &&
+      .filter(el => !retired(el) && !el.closest('.checkpoint-row') && el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden' &&
         !closed.some(details => details.contains(el) && !details.querySelector('summary')?.contains(el)))
       .map(el => {
         const bounds = el.getBoundingClientRect(), style = getComputedStyle(el);
@@ -214,15 +236,17 @@ async function measure(page, scene, build) {
           recordAction: !!el.closest('.record-actions-panel'),
           queueRow: row?.id || '', rowBox: el === row, precedingReviews,
           tag: el.tagName, id: el.id.replace(/workbench-select-\d+/g, 'generated-select'),
-          name: el.getAttribute('name'), label: el.getAttribute('aria-label'),
-          bounds: [bounds.x, bounds.y, bounds.width, bounds.height].map(value => Math.round(value * 100) / 100),
+          name: el.getAttribute('name'), label: el.matches('.workspace-link') ? null : el.getAttribute('aria-label'),
+          // Removing the execution toggle moves the theme picker to the status
+          // bar's end. Compare that picker within its own control instead.
+          bounds: [bounds.x - (el.closest('.theme-control')?.getBoundingClientRect().x || 0), bounds.y - reviewSectionShift(el), bounds.width, bounds.height].map(value => Math.round(value * 100) / 100),
           style: Object.fromEntries(['display', 'backgroundColor', 'color', 'fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'borderRadius', 'borderWidth', 'borderColor', 'boxShadow', 'padding', 'margin', 'gap'].map(key => [key, style[key]])),
         };
       });
   });
   if (build === 'after') await page.evaluate(() => { for (const undo of window.emphasisRestore.reverse()) undo(); delete window.emphasisRestore; });
   if (build === 'after') await page.evaluate(() => { for (const [el, style] of window.spacingProbe) el.style.cssText = style; delete window.spacingProbe; });
-  await page.evaluate(()=>{for(const el of document.querySelectorAll('[data-execution-preferences]')){el.style.display=el.dataset.parityDisplay;delete el.dataset.parityDisplay;}});
+  await page.evaluate(selector=>{for(const el of document.querySelectorAll(selector)){el.style.display=el.dataset.parityDisplay;delete el.dataset.parityDisplay;}}, '[data-execution-preferences], .form-grid:has(> label [name=model])');
 }
 
 (async () => {
@@ -257,16 +281,17 @@ async function measure(page, scene, build) {
     const origin = await start(binary), page = await browser.newPage({viewport: {width: 1280, height: 900}});
     page.setDefaultTimeout(12000);
     await page.addInitScript(() => { window.EventSource = undefined; });
-    const tasksURL = origin + '/projects/' + first.project + '/tasks?workspace=1';
+    const tasksURL = origin + '/projects/' + first.project + '/tasks';
     for (const theme of ['icy', 'gruvbox-light', 'gruvbox-dark', 'light', 'dark']) {
     await page.setViewportSize({width: 1280, height: 900});
     await page.goto(tasksURL);
     await page.locator('#theme-select-trigger').click();
     await page.locator(`[role=option][data-value="${theme}"]`).click();
     const capture = scene => measure(page, `${theme}-${scene}`, build);
-    if (!await page.locator('#execution-tab').isVisible()) await page.locator('#toggle-execution').click();
-    await page.locator('#execution-tab').click();
-    await page.getByRole('button', {name: '▷ Start next', exact: true}).waitFor();
+    // Older baselines render an execution sidebar; compare with it collapsed.
+    if (await page.locator('#toggle-execution').count() && await page.locator('#toggle-execution').getAttribute('aria-expanded') === 'true')
+      await page.locator('#toggle-execution').click();
+    await page.locator('.task-title').first().waitFor();
     await capture('queue');
     await page.getByText('+ New pellet', {exact: true}).click();
     await capture('create');
@@ -290,10 +315,7 @@ async function measure(page, scene, build) {
     await page.getByText('Edit scope', {exact: true}).click();
     await capture('checkpoint-scope');
     await page.keyboard.press('Escape');
-    await page.locator('#assignment-popover > summary').click();
-    await capture('assignment');
-    await page.keyboard.press('Escape');
-    await page.goto(origin + '/projects/' + first.project + '/memories?workspace=1');
+    await page.goto(origin + '/projects/' + first.project + '/memories');
     await capture('memories');
     await page.getByText('New memory', {exact: true}).click();
     await capture('create-memory');
@@ -303,18 +325,12 @@ async function measure(page, scene, build) {
     await capture('memory-editor');
     await page.keyboard.press('Escape');
     await page.goto(tasksURL);
-    await page.locator('#plan-tab').click();
-    await page.locator('#plan-message').waitFor();
-    await page.waitForFunction(() => document.getElementById('plan-model-trigger')?.textContent.includes('Configured model'));
-    await capture('planner');
     await page.setViewportSize({width: 1092, height: 859});
     await page.getByText('+ New pellet', {exact: true}).click();
     await capture('medium-create');
     await page.getByText('+ New pellet', {exact: true}).click();
     await page.setViewportSize({width: 390, height: 844});
-    await capture('mobile-plan');
-    await page.locator('#execution-tab').click();
-    await capture('mobile-run');
+    await capture('mobile-queue');
     }
     await page.close();
     await stop();

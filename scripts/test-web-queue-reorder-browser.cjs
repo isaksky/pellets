@@ -156,7 +156,6 @@ async function drag(page, source, target, position = 'before') {
     await page.evaluate(theme => window.Workbench.applyTheme(theme), theme);
     for (const width of [1280, 800, 390]) {
       await page.setViewportSize({width, height: 850});
-      if (width !== 1280) await page.locator('#toggle-execution').click();
       const layout = await page.locator('.filters').evaluate(filters => {
         const search = filters.querySelector('#search').getBoundingClientRect();
         const explanation = filters.querySelector('#queue-order').getBoundingClientRect();
@@ -168,7 +167,6 @@ async function drag(page, source, target, position = 'before') {
       assert.ok(layout.explanation.width > 0 && layout.explanation.right <= layout.bounds.right + 1 && !layout.overflow,
         `Queue order explanation overflows in ${theme} at ${width}px: ${JSON.stringify(layout)}`);
       await page.locator('#tasks-area').screenshot({path: path.join(artifacts, `${theme}-title-sort-${width}.png`)});
-      if (width !== 1280) await page.locator('#toggle-execution').click();
     }
   }
   await page.setViewportSize({width: 1280, height: 900});
@@ -224,11 +222,11 @@ async function drag(page, source, target, position = 'before') {
   await cdp.send('Input.dispatchTouchEvent', {type: 'touchEnd', touchPoints: []});
   await wait(async () => (await touchPage.locator('#queue-move-feedback').textContent()).includes('Moved '), 'touch move did not finish');
   await touch.close();
-  await page.goto(origin + originPath + '?workspace=1&sort=priority&direction=asc');
-  assert.ok((await page.locator('[data-queue-handle]').count()) > 1, 'workspace results did not expose project priority');
-  const workspaceURL = page.url();
+  await page.goto(origin + originPath + '?status=active&sort=priority&direction=asc');
+  assert.ok((await page.locator('[data-queue-handle]').count()) > 1, 'filtered results did not expose project priority');
+  const filteredURL = page.url();
   await drag(page, c.id, a.id);
-  assert.equal(page.url(), workspaceURL, 'workspace browsing context changed');
+  assert.equal(page.url(), filteredURL, 'filtered browsing context changed');
   // Inspect the real queue at all themes and requested layout widths.
   await page.goto(origin + originPath + `?group=${encodeURIComponent(group)}&sort=priority&direction=asc`);
   for (const theme of ['gruvbox-light', 'gruvbox-dark', 'light', 'dark', 'icy']) {
@@ -258,10 +256,8 @@ async function drag(page, source, target, position = 'before') {
       assert.deepEqual([focused.row, focused.id, focused.title], [geometry.row, geometry.id, geometry.title], 'hover/focus shifted the row');
       assert.notEqual(focused.outline, 'none', 'focused grip lost its indicator');
       if (width !== 1280) {
-        await page.locator('#toggle-execution').click();
         await page.screenshot({path: path.join(artifacts, `${theme}-${width}-sidebars.png`)});
         if (width === 800) assert.equal(await ordinary.locator('[data-queue-handle]').isVisible(), true, 'grip hidden in narrow pane');
-        await page.locator('#toggle-execution').click();
       }
     }
   }

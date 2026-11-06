@@ -17,7 +17,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"pellets/internal/app"
@@ -40,20 +39,16 @@ type handlerConfig struct {
 }
 
 type handler struct {
-	application  *app.WebApplication
-	hub          *eventHub
-	config       handlerConfig
-	templates    *template.Template
-	planningMu   sync.Mutex
-	planningBusy map[int64]bool
-	planningJobs int
+	application *app.WebApplication
+	hub         *eventHub
+	config      handlerConfig
+	templates   *template.Template
 }
 
 func newHandler(application *app.WebApplication, hub *eventHub, config handlerConfig) (http.Handler, error) {
 	functions := template.FuncMap{
 		"statusLabel":            statusLabel,
 		"statusSymbol":           statusSymbol,
-		"runStateLabel":          runStateLabel,
 		"checkpointReadiness":    checkpointReadiness,
 		"checkpointTargetReason": checkpointTargetReason,
 		"formatTime":             formatTime,
@@ -105,22 +100,14 @@ func (h *handler) ServeHTTP(response http.ResponseWriter, request *http.Request)
 		return
 	}
 	switch {
-	case request.URL.Path == "/models" || request.URL.Path == "/models/refresh":
-		h.serveModels(response, request)
 	case request.URL.Path == "/dev/design-system":
 		h.serveDesignSystem(response, request)
 	case request.URL.Path == "/settings":
 		h.serveSettings(response, request)
-	case isPlanningPath(request.URL.Path):
-		h.servePlanning(response, request)
 	case request.Method == http.MethodGet && strings.HasPrefix(request.URL.Path, "/assets/"):
 		h.serveAsset(response, request)
-	case request.Method == http.MethodGet && len(pathSegments(request.URL.Path)) == 5 && pathSegments(request.URL.Path)[2] == "runs" && pathSegments(request.URL.Path)[4] == "activity":
-		h.serveActivity(response, request)
 	case request.Method == http.MethodGet && request.URL.Path == "/events":
 		h.serveEvents(response, request)
-	case request.Method == http.MethodGet && len(pathSegments(request.URL.Path)) == 4 && pathSegments(request.URL.Path)[2] == "schedules":
-		h.readSchedule(response, request)
 	case request.Method == http.MethodGet:
 		if request.Header.Get("Datastar-Request") == "true" {
 			response = &datastarResponse{ResponseWriter: response, request: request}
@@ -243,22 +230,16 @@ func (h *handler) serveEvents(response http.ResponseWriter, request *http.Reques
 }
 
 type pageData struct {
-	Development         bool
-	SettingsJSON        string
-	ExecutionWorkspace  int64
-	WorkspaceName       string
-	WorkspaceRoot       string
-	Routing             storage.ProjectRouting
-	Assignment          storage.WorkspaceAssignment
-	EffectiveAssignment storage.EffectiveWorkspaceAssignment
-	RoutingCategories   []routingCategoryView
-	ClearGroupURL       string
-	AssignmentGroups    []assignmentGroupView
-	ScopeCandidates     []pelletView
-	QueueContext        []pelletView
-	ProjectQueueCount   int
-	ResultPellets       int
-	ResultReviews       int
+	Development       bool
+	SettingsJSON      string
+	WorkspaceName     string
+	WorkspaceRoot     string
+	ClearGroupURL     string
+	ScopeCandidates   []pelletView
+	QueueContext      []pelletView
+	ProjectQueueCount int
+	ResultPellets     int
+	ResultReviews     int
 
 	QueueOrderURL        string
 	ClearFiltersURL      string
@@ -266,7 +247,6 @@ type pageData struct {
 	DatabasePath         string
 	WorkspacesURL        string
 	SelectedWorkspace    int64
-	WorkspaceAttention   int
 	Nonce                string
 	UIRevision           string
 	CSRF                 string
@@ -275,8 +255,8 @@ type pageData struct {
 	ProjectSummary       storage.WebProjectSummary
 	HasProject           bool
 	MultiProject         bool
-	RunWorkspaces        []runWorkspaceView
-	NavigationWorkspaces []runWorkspaceView
+	Workspaces           []workspaceNavView
+	NavigationWorkspaces []workspaceNavView
 	PruneResult          *app.WorkspacePruneResult
 	Area                 string
 	TasksURL             string
@@ -321,91 +301,20 @@ type workspaceView struct {
 	Pellet string
 }
 
-// runWorkspaceView combines a process-local schedule receipt with the latest
-// durable attempt. The receipt is useful while this server is alive; the run
-// remains authoritative after a browser reconnect or server restart.
-type runWorkspaceView struct {
-	ActiveTitle string
-	Unavailable bool
-
-	Name              string
-	URL               string
-	ID                int64
-	Root              string
-	ActivityRoot      string
-	ActivePellet      string
-	Run               *runView
-	Schedule          *scheduleView
-	ExternalID        string
-	Group             string
-	Busy              bool
-	UngroupedFilter   bool
-	RecoveryAttention string
-	NoRunResume       *noRunResumeView
-	NoWorkStarted     bool
-	BlockedReviews    []pelletView
-}
-
-// Without a crash receipt, filters are suggestions from current metadata.
-// A validated preflight receipt instead requires its exact saved intent.
-type noRunResumeView struct {
-	PelletNumber           int64
-	ImplementationRevision int64
-	ExternalID             string
-	Group                  string
-	SavedMode              string
-	SavedLimit             int
-	ReceiptToken           string
-}
-
-type runView struct {
-	GroupContext     storage.GroupContextSnapshot
-	Access           string
-	ID               int64
-	Revision         int64
-	Pellet           string
-	Mode             string
-	Model            string
-	Effort           string
-	Phase            string
-	State            string
-	Activity         string
-	Outcome          string
-	Commit           string
-	Error            string
-	ExternalID       string
-	Group            string
-	PelletNumber     int64
-	CanResume        bool
-	CanResumeMessage bool
-	UnownedActive    bool
-	ResumeMode       string
-	ResumeLimit      int
-	Awaiting         bool
-	AutoReview       bool
-	Interrupted      bool
-	Attention        bool
-	Active           bool
-	Interaction      *storage.RunInteraction
-	PendingOperation string
-
-	ReviewContextVersion int
-	ReviewContexts       []reviewGroupContextView
-}
-
-type scheduleView struct {
-	ID         int64
-	Mode       string
-	State      string
-	StopAfter  bool
-	Stopping   bool
-	ExternalID string
-	Group      string
+// workspaceNavView describes one registered worktree and the pellet it holds.
+type workspaceNavView struct {
+	Name         string
+	URL          string
+	ID           int64
+	Root         string
+	FullRoot     string
+	Main         bool
+	ActivePellet string
+	ActiveTitle  string
 }
 
 type pelletView struct {
 	CSRF         string
-	ExecutionURL string
 	ScopeRefs    string
 	ScopeTotal   int
 	ScopeHidden  int
@@ -414,7 +323,6 @@ type pelletView struct {
 	ReviewHelp   string
 	OwnerName    string
 
-	CheckpointOutcome    *checkpointOutcomeView
 	CheckpointManagement *checkpointManagementView
 	Pellet               storage.Pellet
 	Version              string
@@ -526,8 +434,6 @@ func (h *handler) servePage(response http.ResponseWriter, request *http.Request)
 			templateName = "memory-list"
 		case "project-drawer":
 			templateName = "project-rail"
-		case "run-dashboard":
-			templateName = "run-dashboard"
 		case "project-record":
 			templateName = "project-record"
 		case "inspector-host":
@@ -623,14 +529,9 @@ func (h *handler) loadPage(request *http.Request, code, area string, segments []
 	if err != nil {
 		return pageData{}, err
 	}
-	data.RunWorkspaces, err = h.runWorkspaceViews(request, selected.Project)
+	data.Workspaces, err = h.workspaceViews(request, selected.Project)
 	if err != nil {
 		return pageData{}, err
-	}
-	for _, workspace := range data.RunWorkspaces {
-		if workspace.RecoveryAttention != "" || (workspace.Run != nil && (workspace.Run.Attention || workspace.Run.Awaiting || workspace.Run.Interrupted || workspace.Run.UnownedActive)) {
-			data.WorkspaceAttention++
-		}
 	}
 	if area == "workspaces" && len(segments) == 4 {
 		area, data.Area = "tasks", "tasks"
@@ -682,11 +583,6 @@ func (h *handler) loadPage(request *http.Request, code, area string, segments []
 			views := makePelletViews([]storage.Pellet{pellet}, code, request.URL.Query(), selectedReferenceText, filters.Sort)
 			data.SelectedPellet = &views[0]
 			if pellet.Checkpoint != nil {
-				outcome, err := h.application.CheckpointOutcome(request.Context(), pellet)
-				if err != nil {
-					return pageData{}, err
-				}
-				data.SelectedPellet.CheckpointOutcome = makeCheckpointOutcomeView(outcome, code, request.URL.Query(), filters.Sort)
 				data.SelectedPellet.CheckpointManagement, err = h.loadCheckpointManagement(request.Context(), selected.Project, pellet)
 				if err != nil {
 					return pageData{}, err
@@ -738,12 +634,8 @@ func (h *handler) loadPage(request *http.Request, code, area string, segments []
 	return data, nil
 }
 
-func (h *handler) runWorkspaceViews(request *http.Request, project storage.Project) ([]runWorkspaceView, error) {
-	views := make([]runWorkspaceView, 0, len(project.Workspaces))
-	latestRuns, err := h.application.LatestProjectRuns(request.Context(), project.ID)
-	if err != nil {
-		return nil, err
-	}
+func (h *handler) workspaceViews(request *http.Request, project storage.Project) ([]workspaceNavView, error) {
+	views := make([]workspaceNavView, 0, len(project.Workspaces))
 	status := domain.PelletInProgress
 	inProgress, err := h.application.Pellets(request.Context(), project, storage.WebPelletFilters{Status: &status})
 	if err != nil {
@@ -760,144 +652,14 @@ func (h *handler) runWorkspaceViews(request *http.Request, project storage.Proje
 		if workspace.RootPath.Relative {
 			root = filepath.Join(h.application.Database.Root, root)
 		}
-		name := filepath.Base(filepath.Clean(root))
-		view := runWorkspaceView{ID: workspace.ID, Root: localPath(workspace.RootPath), ActivityRoot: root, Name: name,
-			URL: "/projects/" + url.PathEscape(project.Code) + "/workspaces/" + strconv.FormatInt(workspace.ID, 10)}
-		owned, hasOwned := owners[workspace.ID]
-		if hasOwned {
-			view.ActivePellet = owned.Reference.String()
-			view.ActiveTitle = owned.Title
-		}
-		latest, hasRun := latestRuns[workspace.ID]
-		if hasRun {
-			run := makeRunView(latest)
-			if storage.RunActive(latest.State) && h.application.Executions != nil && !h.application.Executions.OwnsRun(h.application.Database, latest.ID) {
-				run.UnownedActive, run.CanResume = true, latest.PelletPresent
-			}
-			if latest.State == "completed" && h.application.Executions != nil && h.application.Executions.RecoveryPending(h.application.Database, latest) {
-				run.CanResume = latest.PelletPresent
-			}
-			if !hasOwned && !storage.RunActive(latest.State) && run.State != "completed" {
-				run.CanResume, run.Attention, run.Interrupted, run.Awaiting = false, false, false, false
-				run.State, run.Error, run.Outcome = "resolved", "", ""
-				run.AutoReview = false
-				run.Activity = "This attempt ended. The pellet is no longer active in this workspace."
-			}
-			view.Run = &run
-			view.Busy = storage.RunActive(latest.State)
-		}
-		if h.application.Scheduler != nil {
-			view.RecoveryAttention = h.application.Scheduler.WorkspaceAttention(workspace.ID)
-			if schedule, ok := h.application.Scheduler.WorkspaceStatus(workspace.ID); ok {
-				view.Schedule = &scheduleView{ID: schedule.ID, Mode: schedule.Mode, State: schedule.State, StopAfter: schedule.StopAfterPellet, Stopping: schedule.StopNowRequested, ExternalID: textOrDash(schedule.ExternalID), Group: textOrDash(schedule.Group)}
-				view.Busy = true
-			}
-			if latest, ok := h.application.Scheduler.LatestWorkspaceStatus(workspace.ID); ok && latest.Started == 0 &&
-				(latest.Reason == "queue_empty" || latest.Reason == "checkpoint_not_ready") &&
-				(latest.State == "completed" || latest.State == "stopped") {
-				view.NoWorkStarted = true
-			}
-		}
-		if !hasOwned && view.Run != nil && view.Run.State == "resolved" {
-			view.RecoveryAttention = ""
-		}
-		if hasOwned {
-			currentGenerationRun := hasRun && storage.RunMatchesPelletGeneration(latest, owned)
-			if view.Run != nil && !currentGenerationRun {
-				view.Run.CanResume = false
-			}
-			// A previous pellet's terminal run must not hide a newly CLI-started
-			// pellet or a reopened generation whose preflight failed before capture.
-			if !view.Busy && !currentGenerationRun {
-				view.NoRunResume = &noRunResumeView{PelletNumber: owned.Reference.Number, ImplementationRevision: owned.ImplementationRevision}
-				if owned.ExternalID != nil {
-					view.NoRunResume.ExternalID = *owned.ExternalID
-				}
-				if owned.Group != nil {
-					view.NoRunResume.Group = *owned.Group
-				}
-				if h.application.Executions != nil {
-					receipt, err := h.application.Executions.PreflightRecovery(request.Context(), h.application.Database, storage.ResolvedProject{Project: project, Workspace: workspace}, owned)
-					if err != nil {
-						view.NoRunResume = nil
-						view.RecoveryAttention = domain.PublicError(err).Message
-					} else if receipt != nil {
-						view.NoRunResume.SavedMode, view.NoRunResume.SavedLimit = receipt.ScheduleMode, receipt.ScheduleRemaining
-						view.NoRunResume.ReceiptToken = receipt.Token()
-						view.NoRunResume.ExternalID, view.NoRunResume.Group = "", ""
-						if receipt.ExternalID != nil {
-							view.NoRunResume.ExternalID = *receipt.ExternalID
-						}
-						if receipt.Group != nil {
-							view.NoRunResume.Group = *receipt.Group
-						}
-					}
-				}
-			}
-			// Ordinary queue controls cannot resume an owned pellet.
-			view.Busy = true
+		view := workspaceNavView{ID: workspace.ID, Root: localPath(workspace.RootPath), FullRoot: root, Name: filepath.Base(filepath.Clean(root)),
+			Main: workspace.GitDir == project.GitCommonDir}
+		if owned, ok := owners[workspace.ID]; ok {
+			view.ActivePellet, view.ActiveTitle = owned.Reference.String(), owned.Title
 		}
 		views = append(views, view)
 	}
 	return views, nil
-}
-
-func makeRunView(run storage.ExecutionRun) runView {
-	model, effort := run.Settings.Codex.Model, run.Settings.Codex.ReasoningEffort
-	if model == "" {
-		model = "runtime default"
-	}
-	if effort == "" {
-		effort = "default"
-	}
-	activity := run.Summary
-	if activity == "" && len(run.Activity) > 0 {
-		activity = run.Activity[0].Summary
-	}
-	if activity == "" {
-		activity = runStateLabel(run.State) + "."
-	}
-	activity = publicRunActivity(activity)
-	view := runView{ID: run.ID, Revision: run.Revision, Pellet: run.ProjectCode + "-" + strconv.FormatInt(run.PelletNumber, 10), PelletNumber: run.PelletNumber, Mode: run.Mode, Model: model, Effort: effort, Phase: run.Phase, State: run.State, Activity: activity, Commit: run.ResultCommit, Error: run.ErrorCode, ExternalID: textOrDash(run.ExternalID), Group: textOrDash(run.Group), Active: storage.RunActive(run.State), Interaction: run.Interaction}
-	view.Access = "Automatic approval"
-	view.PendingOperation = run.PendingOperation
-	view.GroupContext = run.GroupContext
-	view.ReviewContextVersion, view.ReviewContexts = makeReviewGroupContextViews(run)
-	if run.Settings.AccessMode == storage.AccessFull {
-		view.Access = "Full access"
-	}
-	view.Outcome = run.Outcome
-	view.Awaiting = run.State == "awaiting_input" || run.ErrorCode == "codex_input_required"
-	view.Interrupted = run.State == "interrupted"
-	view.Attention = run.State == "needs_attention"
-	view.CanResume = !storage.RunActive(run.State) && run.State != "completed" && run.PelletPresent
-	view.CanResumeMessage = view.CanResume && run.Finalization == nil && run.Mode != "review_checkpoint"
-	if storage.IsAsyncQuestion(run.Interaction) {
-		view.CanResume = false
-	}
-	view.ResumeMode, view.ResumeLimit = run.ScheduleMode, run.ScheduleRemaining
-	lowerActivity := strings.ToLower(activity)
-	view.AutoReview = strings.Contains(lowerActivity, "automatic approval review is in progress") || strings.Contains(lowerActivity, "automatic approval review requires attention") || strings.Contains(lowerActivity, "explicit human decision")
-	return view
-}
-
-func publicRunActivity(activity string) string {
-	// Git diagnostics are durable evidence for the supervisor, but a browser
-	// activity card must never become a raw-command-output surface. Codex event
-	// summaries are already fixed strings; this protects the remaining local
-	// diagnostic path as well.
-	if strings.HasPrefix(activity, "Git:") {
-		return "Repository verification needs attention; inspect the local server diagnostics."
-	}
-	switch activity {
-	case "Codex started the next workspace activity.":
-		return "The agent started an operation."
-	case "Codex completed an activity; validating the bound result.":
-		return "The agent reported an update."
-	case "Codex turn completed; validating the bound result.":
-		return "The agent finished a turn; checking its result."
-	}
-	return activity
 }
 
 func projectAcceptsCode(project storage.Project, code string) bool {
@@ -1124,7 +886,7 @@ func taskURL(code string, values url.Values, reference string, requested storage
 		path += "/" + url.PathEscape(reference)
 	}
 	copy := url.Values{}
-	for _, key := range []string{"status", "group", "external_id", "q", "workspace", "execution"} {
+	for _, key := range []string{"status", "group", "external_id", "q", "workspace"} {
 		if value := values.Get(key); value != "" {
 			copy.Set(key, value)
 		}
@@ -1242,25 +1004,6 @@ func statusLabel(value any) string {
 	return strings.ToUpper(words[:1]) + words[1:]
 }
 
-func runStateLabel(state string) string {
-	switch state {
-	case "awaiting_input":
-		return "Awaiting input"
-	case "resolved":
-		return "Resolved"
-	case "needs_attention":
-		return "Needs attention"
-	case "interrupted":
-		return "Interrupted"
-	case "completed":
-		return "Completed"
-	case "running":
-		return "Running"
-	default:
-		return statusLabel(state)
-	}
-}
-
 func formatTime(value time.Time) string { return value.UTC().Format("2006-01-02 15:04:05Z") }
 func nullableText(value *string) string {
 	if value == nil {
@@ -1310,12 +1053,12 @@ func (h *handler) renderUpdates(response *datastarResponse, status int, primary 
 	if primary != "live" {
 		names = append(names, primary)
 	}
-	names = append(names, "project-counts", "area-tabs", "project-record", "project-rail", "breadcrumbs", "run-dashboard", "workspace-groups")
+	names = append(names, "project-counts", "area-tabs", "project-record", "project-rail", "breadcrumbs")
 	if data.Area == "workspaces" {
 		names = append(names, "workspaces-title", "workspaces-list")
 	}
 	if data.Area == "tasks" {
-		names = append(names, "filter-summary", "clear-filters", "queue-order", "queue-title", "active-group-filter")
+		names = append(names, "filter-summary", "clear-filters", "queue-order", "queue-title", "active-group-filter", "workspace-path")
 	}
 	if data.Area == "tasks" && primary != "tasks-area" && primary != "task-list" {
 		names = append(names, "task-list")

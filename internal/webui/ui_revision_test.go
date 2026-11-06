@@ -82,9 +82,9 @@ func TestUIRevisionRejectsIncompatibleRequestsBeforeApplicationAccess(t *testing
 		{"legacy Datastar read", http.MethodGet, "/projects/project1/tasks", "", true},
 		{"stale Datastar read", http.MethodGet, "/projects/project1/tasks", "previous-ui", true},
 		{"legacy Datastar mutation", http.MethodPost, "/projects/project1/pellets", "", true},
-		{"stale JSON read", http.MethodGet, "/projects/project1/runs/1/activity", "previous-ui", false},
-		{"stale JSON mutation", http.MethodPost, "/projects/project1/schedules", "previous-ui", false},
-		{"stale activity JSON query", http.MethodGet, "/projects/project1/runs/1/activity?ui_revision=previous-ui", "", false},
+		{"stale JSON read", http.MethodGet, "/settings", "previous-ui", false},
+		{"stale JSON mutation", http.MethodPost, "/settings", "previous-ui", false},
+		{"stale JSON query", http.MethodGet, "/settings?ui_revision=previous-ui", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			request := httptest.NewRequest(tc.method, tc.path, nil)
@@ -124,7 +124,7 @@ func TestUIRevisionRejectsStaleMutationWithoutChangingRecord(t *testing.T) {
 }
 
 func TestUIRevisionStaleStreamsOnlyAnnounceRevision(t *testing.T) {
-	for _, path := range []string{"/events?ui_revision=previous-ui", "/projects/project1/runs/1/activity?stream=1&ui_revision=previous-ui"} {
+	for _, path := range []string{"/events?ui_revision=previous-ui"} {
 		// These paths must not load a project, run, or subscribe to the hub.
 		h := &handler{}
 		response := httptest.NewRecorder()

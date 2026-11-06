@@ -283,8 +283,8 @@ func TestMemoryIDsAreNeverReusedAfterRemoval(t *testing.T) {
 		)`).Scan(&autoincrementTables); err != nil {
 		t.Fatal(err)
 	}
-	if autoincrementTables != "execution_runs,groups,memories,planning_chats" {
-		t.Fatalf("tables declared AUTOINCREMENT = %q, want execution_runs,groups,memories,planning_chats", autoincrementTables)
+	if autoincrementTables != "groups,memories" {
+		t.Fatalf("tables declared AUTOINCREMENT = %q, want groups,memories", autoincrementTables)
 	}
 }
 
@@ -1535,11 +1535,6 @@ func assertSchemaObjects(t *testing.T, db *sql.DB) {
 	t.Helper()
 	wantTables := []string{
 		"application_metadata",
-		"checkpoint_finding_assessments",
-		"checkpoint_triage",
-		"execution_changes",
-		"execution_run_activity",
-		"execution_runs",
 		"groups",
 		"memories",
 		"memories_fts",
@@ -1547,7 +1542,6 @@ func assertSchemaObjects(t *testing.T, db *sql.DB) {
 		"memories_fts_data",
 		"memories_fts_docsize",
 		"memories_fts_idx",
-		"model_catalog",
 		"pellet_add_requests",
 		"pellets",
 		"pellets_fts",
@@ -1555,38 +1549,26 @@ func assertSchemaObjects(t *testing.T, db *sql.DB) {
 		"pellets_fts_data",
 		"pellets_fts_docsize",
 		"pellets_fts_idx",
-		"planning_chats",
-		"planning_draft_creations",
 		"project_code_redirects",
-		"project_group_routing",
 		"project_workspaces",
 		"projects",
 		"review_checkpoint_removals",
 		"review_checkpoint_scope_history",
 		"review_checkpoint_targets",
 		"settings",
-		"workspace_group_assignments",
-		"workspace_run_settings",
 	}
 	wantIndexes := []string{
-		"execution_runs_retention_idx",
-		"execution_runs_review_evidence",
-		"execution_runs_workspace_active_idx",
-		"execution_runs_workspace_recent_idx",
 		"memories_project_approval_idx",
 		"pellet_add_requests_created_idx",
 		"pellets_active_priority_idx",
 		"pellets_closed_completed_idx",
 		"pellets_group_record_idx",
 		"pellets_workspace_in_progress_idx",
-		"planning_chats_project_recent_idx",
 		"project_code_redirects_project_idx",
 	}
 	assertObjectNames(t, db, "table", wantTables)
 	assertObjectNames(t, db, "index", wantIndexes)
 	assertObjectNames(t, db, "trigger", []string{
-		"checkpoint_triage_snapshot_immutable",
-		"execution_group_context_immutable",
 		"groups_project_immutable",
 		"groups_rename_members",
 		"pellets_group_identity_update",
@@ -1594,19 +1576,15 @@ func assertSchemaObjects(t *testing.T, db *sql.DB) {
 		"pellets_group_name_update",
 		"pellets_implementation_revision",
 		"pellets_kind_immutable",
-		"planning_draft_creation_immutable",
 		"project_code_redirects_canonical_namespace_insert",
 		"project_code_redirects_canonical_namespace_update",
 		"projects_code_redirect_namespace_insert",
 		"projects_code_redirect_namespace_update",
 		"review_checkpoint_history_immutable",
-		"review_checkpoint_preserve_purged_evidence",
 		"review_checkpoint_removal_kind",
 		"review_checkpoint_removal_restored",
 		"review_checkpoint_target_kind",
 		"review_checkpoint_targets_immutable",
-		"workspace_groups_insert",
-		"workspace_groups_update",
 	})
 }
 
@@ -1639,7 +1617,7 @@ func assertObjectNames(t *testing.T, db *sql.DB, objectType string, want []strin
 
 func assertStrictTables(t *testing.T, db *sql.DB) {
 	t.Helper()
-	want := []string{"application_metadata", "checkpoint_finding_assessments", "checkpoint_triage", "execution_run_activity", "execution_runs", "groups", "memories", "pellet_add_requests", "pellets", "planning_chats", "planning_draft_creations", "project_code_redirects", "project_group_routing", "project_workspaces", "projects", "review_checkpoint_removals", "review_checkpoint_scope_history", "review_checkpoint_targets", "settings", "workspace_group_assignments", "workspace_run_settings"}
+	want := []string{"application_metadata", "groups", "memories", "pellet_add_requests", "pellets", "project_code_redirects", "project_workspaces", "projects", "review_checkpoint_removals", "review_checkpoint_scope_history", "review_checkpoint_targets", "settings"}
 	rows, err := db.Query("PRAGMA table_list")
 	if err != nil {
 		t.Fatal(err)

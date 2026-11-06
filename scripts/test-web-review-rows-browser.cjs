@@ -179,13 +179,13 @@ const until = async (fn, message) => {
   await row(1).getByRole('menuitem', {name: 'Restore review', exact: true}).click();
   await page.locator('#record-dialog[open]').waitFor();
   await counts(44, 41, 5);
-  assert.equal(await row(1).locator('.review-status').textContent(), 'Evidence missing');
+  assert.equal(await row(1).locator('.review-status').textContent(), 'Waiting for 1 pellet');
   await page.getByRole('link', {name: 'Close inspector', exact: true}).click();
   await page.locator('#record-dialog').waitFor({state: 'hidden'});
   cli('purge', '--project', project, '--yes');
   await page.goto(url + '?status=all'); await counts(44, 40, 5);
   const unavailable = row(1).locator('.review-targets li').filter({hasText: targets[5].title});
-  assert.match(await unavailable.textContent(), /Unavailable/);
+  assert.match(await unavailable.textContent(), /Purged/);
   assert.equal(await unavailable.locator('a').count(), 0, 'Unavailable target acquired a replacement link');
   await page.goto(url + '?q=Live+update+during+review+draft'); await counts(44, 1, 0);
   await page.goto(url + '?q=does-not-exist'); await counts(44, 0, 0);

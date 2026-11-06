@@ -34,7 +34,7 @@ func TestDatastarFragmentsAndFullPageNonce(t *testing.T) {
 		}
 		previousNonce = nonce
 	}
-	for _, target := range []string{"tasks-area", "task-list", "run-dashboard", "project-record", "inspector-host"} {
+	for _, target := range []string{"tasks-area", "task-list", "project-record", "inspector-host"} {
 		response := performRequest(fixture.handler, http.MethodGet, path+"?datastar=%7B%7D", "", http.Header{
 			"Datastar-Request": {"true"}, "Pellets-Target": {target},
 		})
@@ -46,11 +46,13 @@ func TestDatastarFragmentsAndFullPageNonce(t *testing.T) {
 			t.Fatal("transport signals leaked into a navigable URL")
 		}
 	}
-	response := performRequest(fixture.handler, http.MethodGet, path, "", http.Header{"Datastar-Request": {"true"}, "Pellets-Target": {"body"}})
-	if response.Code != http.StatusBadRequest {
-		t.Fatalf("unknown target = %d", response.Code)
+	for _, target := range []string{"body", "run-dashboard"} {
+		response := performRequest(fixture.handler, http.MethodGet, path, "", http.Header{"Datastar-Request": {"true"}, "Pellets-Target": {target}})
+		if response.Code != http.StatusBadRequest {
+			t.Fatalf("unknown target %s = %d", target, response.Code)
+		}
 	}
-	response = performRequest(fixture.handler, http.MethodGet, path+"?q="+strings.Repeat("x", 1025), "", http.Header{
+	response := performRequest(fixture.handler, http.MethodGet, path+"?q="+strings.Repeat("x", 1025), "", http.Header{
 		"Datastar-Request": {"true"}, "Pellets-Target": {"task-list"},
 	})
 	assertDatastarResult(t, response, http.StatusUnprocessableEntity)
@@ -148,7 +150,7 @@ func TestDatastarLiveResponseBundlesRelatedRegions(t *testing.T) {
 		"Datastar-Request": {"true"}, "Pellets-Target": {"live"},
 	})
 	body := response.Body.String()
-	for _, target := range []string{"project-counts", "area-tabs", "project-record", "project-drawer", "breadcrumbs", "run-dashboard", "workspace-groups", "tasks-title", "task-list", "inspector-host"} {
+	for _, target := range []string{"project-counts", "area-tabs", "project-record", "project-drawer", "breadcrumbs", "workspace-path", "tasks-title", "task-list", "inspector-host"} {
 		if strings.Count(body, "data: selector #"+target+"\n") != 1 {
 			t.Errorf("expected one patch for %s", target)
 		}

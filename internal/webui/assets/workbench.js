@@ -2,28 +2,21 @@ import { requestFeedback } from "./request-feedback.js";
 import { positionMenus } from "./details-menu-layout.js";
 import { highlightCode } from "./code-highlight.js";
 import { renderMarkdown } from "./markdown.js";
-import { activityRows, activityGroupSummary } from "./activity-groups.js";
-import { activitySummary } from "./activity-summary.js";
 import { rememberDescriptions, refreshDescriptions } from "./description.js";
 import { refreshComponents } from "./components.js";
 import { saveSetting } from "./settings.js";
 import { syncQueueFilters } from "./filters.js";
 import * as uiVersion from "./ui-version.js";
 import { submitRelative } from "./queue-reorder.js";
-import "./planner.js";
 import "./sidebar-resize.js";
-// Presentation state is ephemeral and never supplies queue/execution authority.
+// Presentation state is ephemeral and never supplies queue authority.
 const root = document.documentElement;
 const drafts = new Map(),
   scrolls = new Map(),
-  expansions = new Map(),
-  activity = new Map();
+  expansions = new Map();
 let focusReceipt = null,
   restoredReviewFocus = null,
-  pendingRestore = false,
-  stream = null,
-  streamURL = "",
-  currentActivityURL = "";
+  pendingRestore = false;
 const themes = ["gruvbox-light", "gruvbox-dark", "light", "dark", "icy"];
 function applyTheme(choice) {
   if (choice === "system")
@@ -41,59 +34,29 @@ function applyTheme(choice) {
   }
 }
 function panels() {
-  for (const key of ["navigation", "execution"]) {
-    const hidden = root.classList.contains(key + "-collapsed"),
-      el = document.getElementById(
-        key === "navigation" ? "project-drawer" : "right-panel",
-      ),
-      button = document.getElementById("toggle-" + key);
-    if (el) {
-      el.hidden = hidden;
-      el.inert = hidden;
-    }
-    if (button) {
-      button.setAttribute("aria-expanded", String(!hidden));
-      button.setAttribute("aria-label", (hidden ? "Show " : "Hide ") + key);
-    }
+  const hidden = root.classList.contains("navigation-collapsed"),
+    el = document.getElementById("project-drawer"),
+    button = document.getElementById("toggle-navigation");
+  if (el) {
+    el.hidden = hidden;
+    el.inert = hidden;
   }
-  updateAttention();
-  window.Planner?.sync();
-}
-function updateAttention() {
-  const button = document.getElementById("toggle-execution"),
-    article = document.querySelector(".run-workspace"),
-    dot = button?.querySelector(".execution-dot");
-  if (!button || !article) return;
-  const state =
-    article.querySelector(".execution-state-label")?.textContent.trim() ||
-    article.querySelector(".run-state")?.textContent.trim() ||
-    article.querySelector(".schedule-state")?.textContent.trim() ||
-    "Idle";
-  const attention = !!article.querySelector(
-    ".run-interaction, .run-follow-up, .run-notice.warning, .schedule-state, .review-blockers",
-  );
-  if (dot) dot.hidden = !attention;
-  button.title =
-    (root.classList.contains("execution-collapsed") ? "Show" : "Hide") +
-    " execution · " +
-    (document.querySelector("#run-dashboard-title")?.textContent.trim() || "") +
-    " · " +
-    state;
-  button.setAttribute("aria-label", button.title);
-  window.Planner?.status(state, attention);
+  if (button) {
+    button.setAttribute("aria-expanded", String(!hidden));
+    button.setAttribute("aria-label", (hidden ? "Show " : "Hide ") + "navigation");
+  }
 }
 function formKey(form) {
   // Ordinary creation is one persistent draft surface. Its retry key is added
   // on submit; changing that key must not leave an older draft to resurrect.
   const req = form.matches("[data-pellet-create]") ? "" : form.querySelector('[name="request_id"]')?.value || "";
-  const workspace = form.closest(".run-workspace")?.dataset.workspaceId || "";
-  return form.getAttribute("action") + "|" + workspace + "|" + req + "|" + (form.id || "");
+  return form.getAttribute("action") + "|" + req + "|" + (form.id || "");
 }
 function remember() {
   rememberDescriptions();
   document
     .querySelectorAll(
-      "#execution form, #main .create-popover form, .assignment-form, .recipient-form",
+      "#main .create-popover form",
     )
     .forEach((form) => {
       if (form.dataset.dirty !== "true") return;
@@ -111,7 +74,7 @@ function remember() {
       while (drafts.size > 64) drafts.delete(drafts.keys().next().value);
     });
   document
-    .querySelectorAll("#main,.run-workspace,.activity-panel,.review-content")
+    .querySelectorAll("#main,.review-content")
     .forEach((el) => {
       scrolls.set(scrollKey(el), {
         top: el.scrollTop,
@@ -121,7 +84,7 @@ function remember() {
     });
   while (scrolls.size > 96) scrolls.delete(scrolls.keys().next().value);
   document
-    .querySelectorAll("#execution details[id],#main details[id],#inspector-host [data-checkpoint-scope-editor][id]")
+    .querySelectorAll("#main details[id],#inspector-host [data-checkpoint-scope-editor][id]")
     .forEach((el) => expansions.set(el.id, el.open));
   const active = document.activeElement;
   const trigger = active?.matches(".select-trigger") ? active : null;
@@ -131,7 +94,7 @@ function remember() {
   if (
     field?.matches("input,textarea,select") &&
     field.form &&
-    field.closest("#execution, #main .create-popover, .assignment-form, .recipient-form")
+    field.closest("#main .create-popover")
   ) {
     focusReceipt = {
       key: formKey(field.form),
@@ -148,18 +111,12 @@ function remember() {
 }
 function scrollKey(el) {
   const shell = document.querySelector(".app-shell");
-  return el.classList.contains("activity-panel")
-    ? el.id
-    : (el.id || el.className) +
-        ":" +
-        shell?.dataset.project +
-        ":" +
-        shell?.dataset.workspace;
+  return (el.id || el.className) + ":" + shell?.dataset.project;
 }
 function restore() {
   const forms = Array.from(
     document.querySelectorAll(
-      "#execution form, #main .create-popover form, .assignment-form, .recipient-form",
+      "#main .create-popover form",
     ),
   );
   for (const form of forms) {
@@ -177,23 +134,15 @@ function restore() {
       );
       if (!field) continue;
       if (el.type === "checkbox") el.checked = field.checked;
-      else {
-        // Catalog options arrive asynchronously. Restore a chosen value before
-        // the catalog reconciles a freshly rendered execution/creation form.
-        if (el.matches('select[data-execution-preference]') && field.value &&
-            !Array.from(el.options).some(option => option.value === field.value)) {
-          el.add(new Option(field.value, field.value));
-        }
-        el.value = field.value;
-      }
+      else el.value = field.value;
     }
   }
   document
-    .querySelectorAll("#execution details[id],#main details[id],#inspector-host [data-checkpoint-scope-editor][id]")
+    .querySelectorAll("#main details[id],#inspector-host [data-checkpoint-scope-editor][id]")
     .forEach((el) => {
       if (expansions.has(el.id)) el.open = expansions.get(el.id);
     });
-  document.querySelectorAll("#main,.run-workspace,.activity-panel,.review-content").forEach(el => {
+  document.querySelectorAll("#main,.review-content").forEach(el => {
     const saved = scrolls.get(scrollKey(el));
     if (saved) { el.scrollTop = saved.top; el.scrollLeft = saved.left; }
   });
@@ -234,16 +183,11 @@ function restore() {
 
 function saved(form) {
   if (!form?.matches) return;
-  if (form.matches("[data-run-action]")) {
-    for (const el of form.querySelectorAll("textarea,input:not([type=hidden])"))
-      el.value = "";
-  }
   drafts.delete(formKey(form));
   if (form.matches("[data-pellet-create]"))
     form.querySelectorAll("details[id]").forEach(details => expansions.delete(details.id));
   if (form.matches("[data-insert-form]"))
     document.getElementById("insert-dialog")?.close();
-  if (form.matches(".assignment-form, .recipient-form")) form.closest("details").open = false;
 }
 function syncDialog() {
   const dialog = document.getElementById("record-dialog"),
@@ -296,8 +240,6 @@ function initialize() {
   applyTheme(root.dataset.themeChoice);
   panels();
   syncDialog();
-  connectActivity();
-  assignmentMode();
   syncQueueFilters();
   positionMenus();
   if (restoredReviewFocus) {
@@ -354,7 +296,7 @@ document.addEventListener("click", (event) => {
     event.stopPropagation();
   }
 }, true);
-const dismissibleDetails = ".switcher,.row-menu,.assignment-popover,.record-actions,.create-popover,.project-record";
+const dismissibleDetails = ".switcher,.row-menu,.record-actions,.create-popover,.project-record";
 function closeDetails(details, restoreFocus = false) {
   const focused = details.contains(document.activeElement);
   details.open = false;
@@ -369,46 +311,12 @@ document.addEventListener("click", (event) => {
     try {
       localStorage.setItem(
         "pellets-panels",
-        JSON.stringify({
-          navigation: !root.classList.contains("navigation-collapsed"),
-          execution: !root.classList.contains("execution-collapsed"),
-        }),
-      );
-    } catch {}
-    panels();
-  }
-  if (event.target.closest("[data-open-execution]")) {
-    window.Planner?.selectExecution();
-    root.classList.remove("execution-collapsed");
-    saveSetting("execution_visible", "true");
-    try {
-      localStorage.setItem(
-        "pellets-panels",
-        JSON.stringify({
-          navigation: !root.classList.contains("navigation-collapsed"),
-          execution: true,
-        }),
+        JSON.stringify({navigation: !root.classList.contains("navigation-collapsed")}),
       );
     } catch {}
     panels();
   }
   if (event.target.closest("[data-dialog-close]")) closeRecord();
-  if (event.target.closest("[data-project-settings]")) {
-    const el = document.getElementById("project-record");
-    el.open = true;
-    el.querySelector("input")?.focus();
-  }
-  const assignment = event.target.closest("[data-edit-assignment]");
-  if (assignment) {
-    const menu = document.getElementById("assignment-popover");
-    if (menu) {
-      menu.open = true;
-      assignmentMode();
-      const field = menu.querySelector('[name="' + assignment.dataset.editAssignment + '"]');
-      const trigger = field?.closest(".select-control")?.querySelector(".select-trigger");
-      (trigger || field || menu.querySelector("summary"))?.focus({preventScroll:true});
-    }
-  }
   const insert = event.target.closest("[data-insert-checkpoint]");
   if (insert)
     insertCheckpoint(
@@ -420,7 +328,7 @@ document.addEventListener("click", (event) => {
   document
     .querySelectorAll(dismissibleDetails)
     .forEach((el) => {
-      if (el.open && !el.contains(event.target) && !(assignment && el.id === "assignment-popover")) closeDetails(el);
+      if (el.open && !el.contains(event.target)) closeDetails(el);
     });
 });
 document.addEventListener(
@@ -474,7 +382,7 @@ document.addEventListener(
     if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey ||
         event.key === " " || event.target.matches("input,textarea,select")) return;
     const choices = Array.from(
-      menu.querySelectorAll("[role=menuitem],.assignment-form button,.recipient-form button"),
+      menu.querySelectorAll("[role=menuitem]"),
     ).filter((x) => !x.matches(':disabled, [aria-disabled="true"]') && !x.closest("[hidden]"));
     if (!choices.length) return;
     event.preventDefault();
@@ -670,314 +578,6 @@ function element(tag, className, text) {
   return el;
 }
 
-function updateCurrentOperation(panel) {
-  const status = panel?.closest(".run-workspace")?.querySelector(".execution-status");
-  if (!status) return;
-  const output = status.querySelector(".execution-operation"),
-    cache = activity.get(panel.dataset.activityUrl);
-  let text = "";
-  if (status.dataset.showOperation === "true" && cache?.available && cache.connected) {
-    const items = Array.from(cache.items.values());
-    // A turn ending invalidates any unfinished item snapshots from that turn.
-    const ended = Math.max(0, ...items.filter(item => item.kind === "turn").map(item => item.sequence));
-    const active = items.filter(item => item.status === "running" && item.sequence > ended &&
-      ["command", "file_read", "file_change", "tool"].includes(item.kind))
-      .sort((a, b) => b.sequence - a.sequence)[0];
-    if (active) {
-      const label = {command: "Running command", file_read: "Reading file", file_change: "Updating file", tool: "Using tool"}[active.kind];
-      const summary = activitySummary(active, panel.dataset.workspaceRoot, items);
-      const detail = summary.operation || summary.title;
-      text = label + (detail ? ": " + detail : "");
-    }
-  }
-  // Neither the operation nor the feed is a live region. Only state changes
-  // are announced; each completed message/output snapshot stays readable.
-  if (output.textContent !== text) output.textContent = text;
-  output.hidden = !text;
-}
-
-function activityAvailability(panel, message, notice) {
-  panel.querySelector(".activity-availability").textContent = message;
-  const status = panel.querySelector(".activity-notice");
-  status.textContent = notice ? message : "";
-  status.hidden = !notice;
-}
-
-function renderActivity(panel, snapshot) {
-  const events = panel.querySelector("[data-activity-events]");
-  if (!events) return;
-  const selection = window.getSelection(), active = document.activeElement,
-    reading = (!selection?.isCollapsed && panel.contains(selection?.anchorNode)) ||
-      events.contains(active),
-    selected = !selection?.isCollapsed && events.contains(selection?.anchorNode) ?
-      {anchor: selection.anchorNode, start: selection.anchorOffset,
-        focus: selection.focusNode, end: selection.focusOffset} : null,
-    workspace = panel.closest(".run-workspace"),
-    workspaceTop = workspace.scrollTop,
-    edge = panel.getBoundingClientRect().top,
-    anchors = Array.from(events.querySelectorAll(".activity-event, .activity-group > summary"))
-      .filter(node => { const box = node.getBoundingClientRect(); return box.height > 0 && box.bottom > edge + 1; })
-      .map(node => ({node, offset: node.getBoundingClientRect().top - edge,
-        focused: node.contains(active) || !!(selected && node.contains(selected.anchor))}))
-      // A group's preview can change height above a focused child. Keep that
-      // reading target steady before falling back to the first visible row.
-      .sort((a, b) => Number(b.focused) - Number(a.focused));
-  const following =
-      !reading && panel.scrollHeight - panel.clientHeight - panel.scrollTop < 32,
-    top = panel.scrollTop;
-  let cache = activity.get(panel.dataset.activityUrl);
-  if (!cache) {
-    cache = { items: new Map(), cursor: 0 };
-    activity.set(panel.dataset.activityUrl, cache);
-    while (activity.size > 16) activity.delete(activity.keys().next().value);
-  }
-  if (snapshot.reset || !snapshot.available) cache.items.clear();
-  cache.cursor = snapshot.cursor;
-  cache.available = snapshot.available;
-  cache.truncated = snapshot.truncated;
-  cache.connected = snapshot.connected !== false;
-  let availability = snapshot.message ||
-    (snapshot.available
-      ? "Reported activity; complete messages and output appear when available."
-      : "Detailed activity is unavailable for this attempt.");
-  if (snapshot.truncated && !availability.includes("truncated"))
-    availability = "Earlier activity was truncated. " + availability;
-  activityAvailability(panel, availability,
-    !snapshot.available || snapshot.truncated || snapshot.connected === false);
-  if (snapshot.available) for (const item of snapshot.items || []) cache.items.set(item.id, item);
-  while (cache.items.size > 128) cache.items.delete(cache.items.keys().next().value);
-  const nodes = new Map(Array.from(events.querySelectorAll(".activity-event"), node => [node.dataset.eventId, node]));
-  for (const [id, node] of nodes) {
-    if (cache.items.has(id)) continue;
-    expansions.delete(node.id);
-    node.remove();
-    nodes.delete(id);
-  }
-  for (const item of cache.items.values()) {
-    let node = nodes.get(item.id);
-    if (!node) {
-      node = element(item.kind === "message" ? "article" : "details",
-        "activity-event" + (item.kind === "message" ? " activity-message" : ""));
-      node.dataset.eventId = item.id;
-      node.id = "event-" + panel.dataset.runId + "-" + item.id;
-      const heading = element(item.kind === "message" ? "h4" : "summary", "event-heading");
-      heading.append(element("span", "event-title"), element("small", "event-path"),
-        element("small", "event-status"), element("small", "event-error"), element("small", "event-impact"));
-      node.append(heading, element("div", "event-body"));
-      nodes.set(item.id, node);
-      if (item.kind !== "message") {
-        node.open = expansions.get(node.id) ?? false;
-        node.addEventListener("toggle", () => expansions.set(node.id, node.open));
-      }
-    }
-    const body = node.querySelector(".event-body");
-    const summary = activitySummary(item, panel.dataset.workspaceRoot, Array.from(cache.items.values()));
-    node.dataset.failed = String(!!summary.failed);
-    node.dataset.action = String(!!summary.action);
-    const labels = {
-      "event-title": summary.title,
-      "event-path": summary.operation || "",
-      "event-status": summary.outcome || "",
-      "event-error": summary.error ? "Reported error: " + summary.error : "",
-      "event-impact": summary.impact || "",
-    };
-    for (const [name, text] of Object.entries(labels)) {
-      const label = node.querySelector("." + name);
-      if (label.textContent !== text) label.textContent = text;
-      label.hidden = !text;
-    }
-    // Replayed snapshots and status-only changes must not replace selected
-    // message text, focused links/code, or horizontally scrolled output.
-    const pending = item.kind === "message" && !item.text?.trim() && item.status === "running";
-    const content = JSON.stringify([item.text, item.path, item.error, item.source, item.diff, item.command,
-      item.output, item.exit_code, item.truncated, pending]);
-    if (node.activityContent === content) continue;
-    node.activityContent = content;
-    body.replaceChildren();
-    if (item.kind === "message") {
-      const message = element("div", "markdown-body activity-message-text");
-      if (item.text?.trim()) message.append(renderMarkdown(item.text));
-      else message.append(element("p", "activity-message-pending", pending ?
-        "Waiting for the complete message…" : "No message text was reported."));
-      body.append(message);
-    } else if (item.text) body.append(element("p", "", item.text));
-    if (item.path) body.append(element("p", "event-full-path", "Reported path: " + item.path));
-    if (item.error) body.append(element("p", "", "Reported error: " + item.error));
-    if (item.source) body.append(highlightCode(item.source));
-    if (item.diff) body.append(highlightCode(item.diff, true));
-    if (item.command)
-      body.append(element("pre", "command-output", "$ " + item.command));
-    if (item.output) {
-      if (item.kind === "file_read") {
-        body.append(element("p", "", "Reported read output"));
-        body.append(highlightCode(item.output));
-      } else body.append(element("pre", "command-output", item.output));
-    }
-    if (item.exit_code != null)
-      body.append(element("p", "event-result", "Exit " + item.exit_code));
-    if (item.kind === "command" || item.command) {
-      if (!item.output) body.append(element("p", "", "Output not reported."));
-      if (item.exit_code == null) body.append(element("p", "event-result", "Exit code not reported."));
-    }
-    if (item.truncated)
-      body.append(element("p", "", "Output limited to the retained excerpt."));
-    if (!body.childNodes.length)
-      body.append(element("p", "", "No additional details were reported."));
-  }
-  // Reconcile groups and their original children in place. Replayed snapshots
-  // and ordinary appends never detach retained nodes or collapse disclosures.
-  const groups = new Map(Array.from(events.querySelectorAll(".activity-group"), node => [node.dataset.groupId, node]));
-  cache.rows = activityRows(cache.items.values(), cache.rows);
-  const ordered = [];
-  for (const row of cache.rows) {
-    if (!row.kind) { ordered.push(nodes.get(row.id)); continue; }
-    let group = groups.get(row.id);
-    if (!group) {
-      group = element("details", "activity-group");
-      group.dataset.groupId = row.id;
-      group.id = "activity-group-" + panel.dataset.runId + "-" + row.id;
-      const summary = element("summary", "activity-group-heading");
-      summary.append(element("span", "activity-group-title"),
-        element("span", "activity-group-outcome"), element("span", "activity-group-operation"),
-        element("span", "activity-group-failure"));
-      group.append(summary, element("div", "activity-group-members"));
-      // Promoting a single event must not hide an open or focused detail.
-      group.open = expansions.get(group.id) ?? row.items.some(item => {
-        const node = nodes.get(item.id);
-        return node.open || node.contains(active) || (selected && node.contains(selected.anchor));
-      });
-      group.addEventListener("toggle", () => expansions.set(group.id, group.open));
-    }
-    groups.delete(row.id);
-    const summary = activityGroupSummary(row, panel.dataset.workspaceRoot, Array.from(cache.items.values()));
-    for (const key of ["title", "outcome", "operation", "failure"]) {
-      const label = group.querySelector(".activity-group-" + key);
-      if (label.textContent !== summary[key]) label.textContent = summary[key];
-      label.hidden = !summary[key];
-    }
-    group.dataset.active = String(summary.active);
-    group.dataset.failed = String(summary.failed);
-    const members = group.querySelector(".activity-group-members");
-    placeActivityNodes(members, row.items.map(item => nodes.get(item.id)));
-    ordered.push(group);
-  }
-  placeActivityNodes(events, ordered);
-  for (const group of groups.values()) {
-    expansions.delete(group.id);
-    group.remove();
-  }
-  // A newly created wrapper can require reparenting on browsers without the
-  // state-preserving moveBefore API. Restore only still-retained focus/text.
-  if (events.contains(active) && document.activeElement !== active) active.focus({preventScroll: true});
-  if (selected && events.contains(selected.anchor) && events.contains(selected.focus) &&
-      (selection.anchorNode !== selected.anchor || selection.anchorOffset !== selected.start ||
-       selection.focusNode !== selected.focus || selection.focusOffset !== selected.end)) {
-    selection.setBaseAndExtent(selected.anchor, selected.start, selected.focus, selected.end);
-  }
-  while (expansions.size > 512)
-    expansions.delete(expansions.keys().next().value);
-  panel.querySelector("[data-activity-count]").textContent =
-    cache.items.size + " events";
-  updateCurrentOperation(panel);
-  if (following) panel.scrollTop = panel.scrollHeight;
-  else {
-    const anchor = anchors.find(({node}) => node.isConnected);
-    panel.scrollTop = anchor ? panel.scrollTop + anchor.node.getBoundingClientRect().top -
-      panel.getBoundingClientRect().top - anchor.offset : top;
-  }
-  workspace.scrollTop = workspaceTop;
-}
-function placeActivityNodes(parent, nodes) {
-  let position = parent.firstElementChild;
-  for (const node of nodes) {
-    if (node !== position) {
-      if (parent.moveBefore && parent.isConnected && node.isConnected) parent.moveBefore(node, position);
-      else parent.insertBefore(node, position);
-    }
-    position = node.nextElementSibling;
-  }
-}
-// Keyboard scrolling knows the scroll containers, but not the sticky execution
-// summary that can cover them on phones. Keep grouped disclosures reachable.
-document.addEventListener("focusin", event => {
-  const target = event.target.closest?.(".activity-group summary");
-  if (!target) return;
-  requestAnimationFrame(() => {
-    if (document.activeElement !== target || !target.matches(":focus-visible")) return;
-    const panel = target.closest(".activity-panel"), workspace = panel.closest(".run-workspace"),
-      status = workspace.querySelector(".execution-status");
-    const inset = () => Math.max(workspace.getBoundingClientRect().top,
-      status && getComputedStyle(status).position === "sticky" ? status.getBoundingClientRect().bottom : 0);
-    if (panel.getBoundingClientRect().top < inset())
-      workspace.scrollTop -= inset() - panel.getBoundingClientRect().top;
-    const box = target.getBoundingClientRect(),
-      top = Math.max(panel.getBoundingClientRect().top, inset()) + 3,
-      bottom = Math.min(panel.getBoundingClientRect().bottom, workspace.getBoundingClientRect().bottom) - 3;
-    if (box.top < top) panel.scrollTop += box.top - top;
-    else if (box.bottom > bottom) panel.scrollTop += box.bottom - bottom;
-  });
-});
-function connectActivity() {
-  if (uiVersion.isOutdated()) return;
-  const panel = document.querySelector(".activity-panel"),
-    url = panel?.dataset.activityUrl || "";
-  updateCurrentOperation(panel);
-  if (url === streamURL) return;
-  if (stream) stream.close();
-  stream = null;
-  streamURL = url;
-  currentActivityURL = url;
-  if (!url) return;
-  const cache = activity.get(url);
-  if (
-    cache &&
-    panel.querySelector("[data-activity-events]").childElementCount === 0
-  ) {
-    renderActivity(panel, {
-      cursor: cache.cursor,
-      items: Array.from(cache.items.values()),
-      available: cache.available,
-      truncated: cache.truncated,
-      connected: false,
-      message: "Reconnecting to reported activity…",
-    });
-    const saved = scrolls.get(panel.id);
-    if (saved) panel.scrollTop = saved.top;
-  }
-  stream = new EventSource(
-    url +
-      "?stream=1&after=" +
-      (cache?.cursor || 0) +
-      "&ui_revision=" +
-      encodeURIComponent(uiVersion.revision),
-  );
-  uiVersion.watchSource(stream);
-  stream.addEventListener("pellets-activity", (event) => {
-    if (uiVersion.isOutdated() || currentActivityURL !== url) return;
-    const current = document.querySelector(".activity-panel");
-    if (current?.dataset.activityUrl !== url) return;
-    try {
-      renderActivity(current, JSON.parse(event.data));
-    } catch {
-      const cache = activity.get(url);
-      if (cache) cache.connected = false;
-      updateCurrentOperation(current);
-      activityAvailability(current, "Activity could not be read. Reconnect to retry.", true);
-    }
-  });
-  stream.addEventListener("error", () => {
-    const current = document.querySelector(".activity-panel");
-    if (current?.dataset.activityUrl === url) {
-      const cache = activity.get(url);
-      if (cache) cache.connected = false;
-      updateCurrentOperation(current);
-      activityAvailability(current, "Activity connection interrupted. Reconnecting…", true);
-    }
-  });
-}
-document.addEventListener("pellets-ui-outdated", () => {
-  stream?.close();
-});
 // Inline removal is a reversible domain mutation with a versioned Undo receipt.
 // It keeps browsing in place and does not manufacture a completed review.
 document.addEventListener(
@@ -1074,17 +674,6 @@ document.addEventListener(
   },
   true,
 );
-
-function assignmentMode() {
-  const form = document.querySelector(".assignment-form");
-  if (!form) return;
-  const groups = form.querySelector(".explicit-groups");
-  if (groups) groups.hidden = form.elements.mode.value !== "explicit";
-  positionMenus();
-}
-document.addEventListener("change", (e) => {
-  if (e.target.matches('.assignment-form [name="mode"]')) assignmentMode();
-});
 
 // Title saves update only identity/revisions, never replace the context draft.
 function clearTitleDirty(form) {

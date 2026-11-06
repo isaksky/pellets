@@ -3,13 +3,11 @@ package app
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"pellets/internal/discovery"
-	"pellets/internal/executionlock"
 	"pellets/internal/storage"
 )
 
@@ -22,19 +20,6 @@ type WorkspacePruneResult struct {
 	DryRun  bool                  `json:"dry_run"`
 	Pruned  []WorkspacePruneEntry `json:"pruned"`
 	Skipped []WorkspacePruneEntry `json:"skipped"`
-}
-
-// The schedule guard lives beside the database, so removing a checkout cannot
-// remove its exclusion. Both scheduling and pruning hold it through completion.
-func workspaceScheduleGuard(database Database, id int64) (*executionlock.Lock, error) {
-	if !filepath.IsAbs(database.Path) {
-		return nil, fmt.Errorf("workspace guard requires an absolute database path")
-	}
-	dir := filepath.Join(filepath.Dir(database.Path), "workspace-guards", fmt.Sprint(id))
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return nil, err
-	}
-	return executionlock.Acquire(dir)
 }
 
 func PruneWorkspaces(ctx context.Context, database Database, project storage.Project, writer storage.WorkspacePruner, dryRun bool) (WorkspacePruneResult, error) {
@@ -87,23 +72,6 @@ func pruneWorkspace(ctx context.Context, database Database, project storage.Proj
 	if (parentErr != nil && !parentMissing) || (parentErr == nil && !parent.IsDir()) {
 		return "parent_unavailable", nil
 	}
-	var guard *executionlock.Lock
-	if dryRun {
-		dir := filepath.Join(filepath.Dir(database.Path), "workspace-guards", fmt.Sprint(w.ID))
-		if _, e := os.Lstat(dir); errors.Is(e, os.ErrNotExist) {
-			err = nil
-		} else {
-			guard, err = executionlock.InspectRecovery(dir)
-		}
-	} else {
-		guard, err = workspaceScheduleGuard(database, w.ID)
-	}
-	if err != nil {
-		return "schedule_busy_or_unavailable", nil
-	}
-	if guard != nil {
-		defer guard.Close()
-	}
 	gitDir, err := discovery.ResolveLocalPath(database.Root, w.GitDir)
 	if err != nil {
 		return "path_unavailable", nil
@@ -132,26 +100,10 @@ func pruneWorkspace(ctx context.Context, database Database, project storage.Proj
 		if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
 			return "path_unavailable", nil
 		}
-		// Retain any receipt, even a completed run whose cleanup is unconfirmed.
-		var lock *executionlock.Lock
-		if dryRun {
-			lock, err = executionlock.InspectRecovery(gitDir)
-		} else {
-			lock, err = executionlock.AcquireRecovery(gitDir)
-		}
-		if err != nil {
-			return "execution_busy_or_unavailable", nil
-		}
-		if lock != nil {
-			defer lock.Close()
-		}
-		if lock != nil && lock.Owner() != nil {
-			return "recovery_pending", nil
-		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "path_unavailable", nil
 	}
-	// Recheck after acquiring exclusion; storage also checks identity and ownership.
+	// Recheck just before writing; storage also checks identity and ownership.
 	if _, err = os.Lstat(root); !errors.Is(err, os.ErrNotExist) {
 		return "checkout_changed", nil
 	}
@@ -171,12 +123,8 @@ func (entry WorkspacePruneEntry) ReasonLabel() string {
 		return "Repository cannot be checked"
 	case "parent_unavailable":
 		return "Parent folder cannot be checked"
-	case "schedule_busy_or_unavailable":
-		return "Schedule is active or its status cannot be checked"
-	case "execution_busy_or_unavailable":
-		return "Execution is active or its status cannot be checked"
-	case "recovery_pending", "work_or_recovery_pending":
-		return "Work or recovery needs attention"
+	case "work_or_recovery_pending":
+		return "Work in progress needs attention"
 	case "already_pruned":
 		return "Already pruned"
 	case "workspace_changed", "checkout_changed", "workspace_moved":

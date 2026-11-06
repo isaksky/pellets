@@ -49,10 +49,7 @@ body.design-system { height: auto; min-height: 100dvh; overflow: auto; }
 .ds-menus .row-menu { margin: 0; position: relative; opacity: 1; }
 .ds-menus .switcher-menu > pl-button > button { display: block; width: 100%; text-align: left; border: 0; border-radius: 0; }
 .ds-menus .create-popover form { left: 0; right: auto; max-width: calc(100vw - 40px); }
-.ds-menus .recipient-form { max-width: calc(100vw - 40px); }
 .ds-card .metadata { margin: 22px 0 0; }
-.ds-settings > summary { cursor: pointer; color: var(--muted); }
-.ds-settings .routing-settings { margin-top: 18px; }
 .ds-spaced { margin-top: 26px; }
 .ds-card .error-state { margin: 0; }
 .ds-card .error-state h2 { font-size: 15px; }
@@ -101,7 +98,6 @@ body.design-system { height: auto; min-height: 100dvh; overflow: auto; }
   .ds-grid, .ds-dialog-grid { grid-template-columns: minmax(0, 1fr); }
   .ds-swatches { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .ds-menus { gap: 12px; }
-  .ds-menus .recipient-form { left: 0; right: auto; }
 }
 
 .ds-code { margin: 20px 0 0; padding: 16px; background: var(--bg); border-radius: 4px; overflow-x: auto; line-height: 1.7; }

@@ -117,7 +117,7 @@ func TestPelletContextConcurrentMembershipRenameAndDocument(t *testing.T) {
 	}
 }
 
-func TestPelletContextOmittedFromCompactReadsAndExecutionSerialization(t *testing.T) {
+func TestPelletContextOmittedFromCompactReadsAndSerialization(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	f, q, groups := groupFixture(t)
@@ -139,10 +139,6 @@ func TestPelletContextOmittedFromCompactReadsAndExecutionSerialization(t *testin
 	}
 	if len(listed) != 1 || len(searched) != 1 || listed[0].GroupContext != nil || searched[0].GroupContext != nil {
 		t.Fatalf("compact reads loaded group bodies: %+v %+v", listed, searched)
-	}
-	selected, err := q.SelectScheduledPellet(ctx, f.main, storage.ScheduleSelection{})
-	if err != nil || selected.Pellet == nil || selected.Pellet.GroupContext != nil {
-		t.Fatalf("scheduler acquired live CLI enrichment: %+v %v", selected, err)
 	}
 	detail, err := q.ReadPellet(ctx, f.main, p.Reference)
 	if err != nil || detail.GroupContext == nil {

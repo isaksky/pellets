@@ -166,7 +166,7 @@ Shared context holds goals, terminology, architecture decisions, constraints,
 and examples for member pellets. Keep specific work and acceptance criteria in
 the pellet. Use headings for long Markdown documents; Mermaid fenced diagrams
 are optional and must leave essential meaning available in text. This context
-adds no dependencies, epics, extra authorization, or execution permissions.
+adds no dependencies, epics, extra authorization, or permissions.
 Agents must not silently rewrite it to make an implementation easier.
 
 `create` atomically stores a new group and its initial context at revision 1.
@@ -194,10 +194,9 @@ detects intervening writes. A stale write returns `group_revision_conflict`
 `reload_argv`. Inspect that group, reconcile your change, and retry with the
 current revision; the CLI never silently overwrites after a conflict.
 
-`rename` retains stable identity, context, members, and current workspace routing
-through the shared atomic operation. It rejects a colliding name with
-`group_name_conflict` and never merges groups or rewrites saved execution filters
-or planning drafts. Renaming to the current name succeeds without incrementing
+`rename` retains stable identity, context, and members through the shared atomic
+operation. It rejects a colliding name with `group_name_conflict` and never
+merges groups. Renaming to the current name succeeds without incrementing
 the revision after checking it. Context saves and name changes increment the
 revision. A missing or foreign-project ID returns `group_not_found` (exit 3).
 
@@ -312,39 +311,34 @@ records retain their existing shape (absent kind means ordinary). The nested
 contract is explicitly versioned: `checkpoint.version` is 1, `ready` is a
 boolean, and `targets` is ordered by stable target number. Each target includes
 `project_id`, `number`, current canonical `reference`, immutable
-`selected_reference`, the evidenced implementation’s `title`/`description` and
-nullable `implementation_revision`, selected nullable `external_id` and `group`,
-current nullable `status`, `reason`, and nullable `evidence`. Without evidence,
-title and description fall back to the original selection. Evidence contains `run_id`, `workspace_id`, `starting_head`,
-and `result_commit`; it identifies exact implementations, never a broad Git
-range inferred from queue positions. Purged targets retain their selected
-identity and scope and report `target_missing`.
+`selected_reference`, the target's current `title`/`description` (the selected
+snapshot when the target was purged), selected nullable `external_id` and
+`group`, current nullable `status`, and `reason`. Targets are explicit
+selections, never a range inferred from queue positions. Purged targets retain
+their selected identity and scope and report `target_missing`.
 
 A checkpoint removed through the web UI remains a `maybe_later` record with
 optional `checkpoint.removed: true`. The web Restore action restores its saved
 relative queue position. CLI `reopen` also clears the removal marker while
 preserving its existing queue-tail semantics. Scope edits in the web UI start
-a new implementation generation; prior execution and review evidence remains
-under its captured generation. See [checkpoint management](checkpoint-management.md).
+a new generation; prior scopes remain in history. See [checkpoint management](checkpoint-management.md).
 
-Readiness requires every selected target to be closed with retained successful
-completed implementation evidence: a verified commit, finalization, and Codex
-conversation. The latest such implementation supplies the reviewed title,
-description, revision, and exact commits. Later title, description, group, or
-external-ID edits do not block review or require saving a new scope. Reopening
-or deferring a target makes it wait until closed again; closure alone cannot
-supply missing implementation evidence. This reviews completed work, not a claim
-that later unimplemented requirements are satisfied. Missing targets report
-`target_missing`, unfinished targets `target_incomplete`, and absent successful
-implementations `evidence_missing`; otherwise the target reports `ready`.
+Readiness requires every selected target to be closed. Closed targets report
+`ready`, unfinished targets (open, in progress, or deferred) report
+`target_incomplete`, and purged targets report `target_missing`. Purge removes
+only closed pellets, so `target_missing` does not block readiness. Reopening or
+deferring a target makes the checkpoint wait until it is closed again. Title,
+description, group, or external-ID edits never block review.
+
+Pellets does not perform the review. The agent that claims a ready checkpoint
+reviews the selected targets' commits, adds an ordinary follow-up pellet for
+each valid issue, and closes the checkpoint.
 
 `next` and `start-next` skip waiting open checkpoints while preserving exact
 filters and workspace ownership rules. Checkpoints use the existing four
 lifecycle statuses. Direct start/close checks readiness transactionally and
-returns `review_checkpoint_not_ready` (exit 4) if needed. Once a review attempt
-captures scope, close and run completion also reject changed scope or evidence
-with `execution_run_conflict`. A read or add receipt is an observation, not
-permission to reuse stale evidence. Use `show` to refresh current readiness.
+returns `review_checkpoint_not_ready` (exit 4) if needed. A read or add receipt
+is an observation; use `show` to refresh current readiness.
 
 ### `pl list`
 
@@ -401,13 +395,10 @@ and `pellet: null`, without a synthetic group context.
 
 Membership, group name, identity, revision, and Markdown are read consistently.
 Context belongs to the actual selected pellet, including when current ownership
-overrides the supplied exact filters; workspace routing does not choose it.
-`next` remains read-only and starts retain atomic ownership assignment. Later
-calls reflect context edits, renames, and membership changes. These live CLI
-observations may be newer than an existing run's captured context and do not
-replace it. Read and apply the automatically supplied context for ordinary CLI
-work without a redundant `group show`; a server-delegated run uses its captured
-requirements, including during Resume and review.
+overrides the supplied exact filters. `next` remains read-only and starts
+retain atomic ownership assignment. Later calls reflect context edits, renames,
+and membership changes. Read and apply the automatically supplied context
+without a redundant `group show`.
 
 Default human output and `--human` show a labeled **Group context** section next
 to the pellet description, distinguishing `(ungrouped)` from `(empty)`.
@@ -428,12 +419,12 @@ pl edit PELLET [--title TEXT]
                      [--reasoning-effort EFFORT | --clear-reasoning-effort]
 ```
 
-Model and reasoning effort are optional execution preferences. Each populated
-field takes precedence over execution defaults; clearing it restores inheritance.
-Set and clear flags for the same field conflict. JSON pellet responses include
-`model` and `reasoning_effort` when set; human detail output shows saved choices.
-Editing preferences leaves a running attempt unchanged and applies on the next
-execution or explicit Resume.
+Model and reasoning effort are optional free-text preferences for whichever
+agent or orchestrator works on the pellet; Pellets stores them and never
+validates them against a model list. Clearing a field means "use the agent's
+default". Set and clear flags for the same field conflict. JSON pellet responses
+include `model` and `reasoning_effort` when set; human detail output shows saved
+choices.
 
 At least one edit option is required. Editing status or priority through this command is forbidden; use the lifecycle and move commands.
 
@@ -622,7 +613,7 @@ pl [--project CODE] server [--port PORT] [--no-open]
 - The only listener address is IPv4 `127.0.0.1`. There is no bind-address flag. Omitted `--port` starts at 7419 and increments only when a port is already in use, stopping at the first available port or failing at 65535 without wrapping. Explicit `--port` accepts 1 through 65535 and requires that exact port; explicit canonical port `0` requests an OS-selected available port. Other listener errors stop startup immediately.
 - Print `http://127.0.0.1:PORT` followed by one newline after the listener is ready. This foreground command is the sole exception to the normal JSON-success envelope.
 - Unless `--no-open` is present, open the default browser only after readiness. A launcher failure writes a useful warning to stderr while leaving the printed URL and server usable.
-- Remain in the foreground until interrupted. Interruption performs bounded graceful shutdown; `pl server` never installs, daemonizes, or registers a background service. It owns any Codex execution it starts, so closing a browser tab does not stop work and stopping the server does.
+- Remain in the foreground until interrupted. Interruption performs bounded graceful shutdown; `pl server` never installs, daemonizes, or registers a background service, and never runs agents or claims work on its own.
 - `--json` and `--pretty` are rejected with `format_not_supported` because the command emits a plain listener URL. Default output and `--human` are supported.
 
 `pl web [--port PORT] [--no-open]` remains a deprecated compatibility alias.
@@ -642,83 +633,6 @@ The permitted mutations are pellet create/scalar edit/reorder/lifecycle, memory 
 Every existing-row mutation submits a complete-row optimistic token. A mismatch performs no write and patches an inspector fragment showing current authoritative data beside the preserved submitted draft. Invalid mutations patch actionable validation feedback with the submitted draft. Datastar requests receive HTTP 200 SSE containing element patches and an `_webResult` signal with the application status (409 for conflicts, 422 for validation, and 200/201 for success); ordinary HTTP requests retain their original status codes. Other errors retain their HTTP status and do not patch the UI. Requests must use the exact listener Host and same-loopback Origin, POST, URL-encoded form content, a process-random CSRF value in both strict cookie and form, and normal HTML escaping. Restrictive CSP and response headers permit only the embedded local application.
 
 Live refresh is invalidation-only. One pinned read-only/query-only monitor connection compares `PRAGMA data_version` from that same connection at a bounded interval only while SSE clients exist. A changed value is coalesced into a small SSE event; native `EventSource` triggers authoritative Datastar list/detail GETs. Slower Datastar polling and every initial load recover missed events. SSE carries no row payload, database path, or capability and never owns a database connection. Every GET uses a separate read-only/query-only path and closes SQLite rows before response output.
-
-#### Foreground execution controls
-
-Codex execution is an optional browser/server capability, not a new public CLI
-runner command. The user chooses one already registered workspace, optional
-exact group and external-ID filters, a bounded limit (100 by default), and one
-of Run one, Drain, or Watch. Run one completes at most one eligible Pellet;
-Drain repeats until the queue is empty, the limit is reached, or attention is
-required; Watch additionally waits on database invalidation and a bounded
-recovery check. Idle Watch starts no Codex process and makes no model call.
-Filters and the remaining limit are copied into every attempt and cannot be
-broadened by a later browser request.
-
-An existing in-progress Pellet requires the explicit Resume control and must
-match both saved filters. Resume restores the exact prior attempt, worktree,
-branch, phase, Codex thread/turn, schedule mode, and remaining limit after
-validating current ownership and Git/queue evidence. Server startup only marks
-abandoned attempts interrupted or needing attention; it never resumes them.
-When a Unix preflight crash leaves a validated zero-run receipt, Resume instead
-requires confirmation of its saved mode, remaining limit, and exact filters for
-the same owned pellet generation. After custodian cleanup and repaired preflight,
-it creates one fresh run and conversation. Legacy or mismatched receipts and
-Windows cleanup without post-crash proof remain fenced. With no receipt and no
-current-generation run, the form asks for a new mode and filters explicitly.
-A missing conversation, ambiguous pending call, changed scope, missing commit,
-or unconfirmed process cleanup remains visible for recovery rather than being
-silently retried. Stop after Pellet permits the active unit to finish; Stop now
-interrupts it. Stopping `pl server` stops admission and every Codex process it
-owns before releasing the workspace execution lock.
-
-Workspace settings contain only an executable selector, optional open-ended
-model ID, optional runtime-supported reasoning effort, and bounded transport
-limits. Empty model/effort preserve Codex defaults. Internal one-run overrides
-do not rewrite the saved row. Pellet `model` and `reasoning_effort` preferences
-take final precedence independently, including in admission checks and each
-Drain/Watch iteration. The browser exposes saved pellet preferences rather than
-model/effort run overrides. Unsupported pairs fail preflight without fallback. Runtime selection defaults to the [managed pinned package](codex-runtime.md), with
-explicit executable overrides retained. Compatibility is checked before a new
-claim. Preflight uses the selected runtime's local account,
-configuration, managed requirements, and model catalog; Codex owns credential
-storage and refresh, and Pellets stores neither credentials nor account email.
-New prepared conversations use `workspace-write`, `on-request`, and
-`approvals_reviewer=auto_review`. Automatic approval REVIEW evaluates eligible
-requests; it is not blanket approval and does not disable managed restrictions,
-questions, denials, timeouts, or the sandbox.
-
-The implementation turn may edit and test only the exact selected ordinary
-Pellet. On an exact successful result, the server verifies unchanged ownership
-and starting HEAD, stages only the reported changed paths, creates and verifies
-one Pellet-ID commit, then closes that Pellet. A commit alone, queue closure
-alone, or a no-op result cannot advance the schedule. Finalization recovery
-reuses durable tree/commit/close evidence and never repeats a completed
-implementation, commit, or close.
-
-Ready review checkpoints use a fresh dedicated read-only Codex review context
-and independently present every selected result commit, including
-noncontiguous commits and evidence produced in different registered worktrees.
-A selected Pellet still in progress in another workspace leaves the checkpoint
-waiting. A successful clean review or fully reconciled finding triage closes
-the checkpoint without creating a Git commit. Each valid distinct finding
-becomes one ordinary follow-up immediately after the checkpoint; permanent
-finding receipts and stable add request IDs prevent duplicates across lost
-responses, receipt expiry, closure failures, and explicit Resume. Review and
-triage never fix code, push, create a PR, or automatically create another
-checkpoint.
-
-New conversations receive a deterministic, versioned Pellets skill/help prefix,
-then captured group context, then the variable task. The focused help includes
-`start --help` and the single `group --help` page for all management operations;
-full variable group documents are never part of that stable prefix.
-Each new pellet admission captures current context; active/resumed runs and
-reviews retain the relevant implementation snapshots. Resume retains the
-captured conversation and does not resend the full prefix. Reported
-cached-input-token counts are telemetry only: the stable
-layout is intended to permit caching but never promises or infers a cache hit.
-Runs and checkpoints are execution evidence; planning remains in Pellets and no
-parallel Markdown plan or server backlog is created.
 
 ## JSON contract
 
@@ -894,12 +808,11 @@ registered project without bootstrapping a new workspace. `--json` uses the
 standard envelope with command `workspace prune`; data contains `dry_run`,
 `pruned` and `skipped` arrays. Each entry has an `id` and `path`; skipped entries
 also have a stable `reason`. In a dry run, `pruned` lists candidates and no
-registrations or lock files are changed. No confirmation flag is required.
+registrations are changed. No confirmation flag is required.
 
 Pruning retains the main workspace, Git-locked worktrees, existing paths (including dangling symlinks),
-workspaces on unavailable storage, owned pellets, active
-schedules/execution and pending recovery. It rechecks workspace identity and
+workspaces on unavailable storage, and workspaces holding an in-progress pellet
+(reason `work_or_recovery_pending`). It rechecks workspace identity and
 ownership transactionally. It never removes files, branches, or Git worktrees.
 History retains its original workspace foreign keys and paths through an internal
-pruned marker. A returning exact checkout registers again with the same ID;
-pruned routing assignments are discarded. There is no archive/restore command.
+pruned marker. A returning exact checkout registers again with the same ID. There is no archive/restore command.

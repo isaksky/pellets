@@ -73,16 +73,16 @@ references; changing them requires an explicit design decision and verification.
 
 - Put an action close to the object it modifies and a selector close to the
   action it governs. Dialog footers and toolbars need a clear action hierarchy.
-- Distinguish browsing from execution. Queue filters, group navigation, workspace
-  assignments, and scheduler selection are separate concepts; controls should
-  communicate and preserve those distinctions.
-- Make the displayed entity clear: database location, project, workspace, owned
-  task, and active execution are not interchangeable labels or states.
+- Distinguish browsing from changing state. Queue filters, group navigation, and
+  workspace selection are separate from queue order and ownership; controls
+  should communicate and preserve those distinctions.
+- Make the displayed entity clear: database location, project, workspace, and
+  owned task are not interchangeable labels or states.
 - Display useful path context with an understandable relative base. Prefer
   concise location information to internal database filenames, `.git` suffixes,
   or duplicate project/path labels; retain complete paths where needed.
-- Fix misleading presentation at the appropriate layer. Do not change routing,
-  ownership, persistence, or execution rules merely to simplify a label.
+- Fix misleading presentation at the appropriate layer. Do not change
+  ownership, persistence, or readiness rules merely to simplify a label.
 
 ## 6. Consistent controls and conservative component adoption
 
@@ -109,8 +109,8 @@ references; changing them requires an explicit design decision and verification.
   Surface actionable errors while preserving input and offering the supported
   correction or retry path.
 - Check predictable prerequisites when the user invokes an action, before
-  starting work where possible. Retain necessary execution checks; do not remove
-  safeguards, change access modes, or replay work to avoid an error message.
+  starting work where possible. Retain necessary checks; do not remove
+  safeguards or replay work to avoid an error message.
 - Open ordinary controls promptly. Use existing cached data and truthful loading
   or refresh feedback where asynchronous discovery is needed.
 - Keep views current through the established Datastar update flow, preserving
@@ -134,8 +134,7 @@ references; changing them requires an explicit design decision and verification.
    every instance of the pattern and fix those instances. Also check for local
    exceptions left behind after a shared fix.
 5. Cover navigation/status areas, queue and review rows, record dialogs, groups,
-   workspace assignments and filters, planning/proposals, execution and recovery,
-   and settings as applicable. Exercise normal, empty, busy, error, disabled,
+   workspaces and filters, and settings as applicable. Exercise normal, empty, busy, error, disabled,
    expanded, and edited states. Record intentional exceptions and unaffected areas.
 6. Verify according to [UI agent guidance](ui-agent-guidance.md#verify-the-affected-experience).
    Inspect screenshots of the affected production screens, not only assertions.

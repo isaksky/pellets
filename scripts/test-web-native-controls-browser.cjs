@@ -1,4 +1,4 @@
-// Production native-control audit with isolated data and the deterministic peer.
+// Production native-control audit with isolated data.
 // PELLETS_NATIVE_BASELINE=/path/to/pl captures the original without fix assertions.
 // PELLETS_BROWSER_ARTIFACTS=/path retains matched crops and computed observations.
 const assert = require('node:assert/strict');
@@ -9,10 +9,10 @@ const repository = path.resolve(__dirname, '..');
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'pellets-native-controls-'));
 const fixture = path.join(temporary, 'native-controls');
 const baseline = process.env.PELLETS_NATIVE_BASELINE;
-const binary = baseline || path.join(temporary, 'pl'), peer = path.join(temporary, 'codex');
+const binary = baseline || path.join(temporary, 'pl');
 const engine = 'chromium';
 const artifacts = process.env.PELLETS_BROWSER_ARTIFACTS || path.join(temporary, 'screenshots');
-const env = {...process.env, PATH:temporary+path.delimiter+process.env.PATH, PELLETS_CODEX_EXECUTABLE:peer, PELLETS_SUPERVISOR_PEER:'1'};
+const env = {...process.env};
 const themes = ['gruvbox-light','gruvbox-dark','light','dark','icy'];
 const widths = [1280,1092,800,390];
 const check = (condition, message) => { if (!baseline) assert.ok(condition, message); };
@@ -28,9 +28,6 @@ async function theme(value) {
     await new Promise(r=>setTimeout(r,30));
   }
   await page.waitForFunction(value=>document.documentElement.dataset.themeChoice===value,value);
-}
-async function panel(visible) {
-  if(await page.locator('#right-panel').isVisible()!==visible)await page.locator('#toggle-execution').click();
 }
 async function capture(name, selector) {
   await page.mouse.move(0,0);await frame();
@@ -67,25 +64,22 @@ async function nativeCheckboxes(selector) {
 }
 (async()=>{
   if(!baseline)execFileSync('go',['build','-o',binary,'./cmd/pl'],{cwd:repository});
-  execFileSync('go',['test','-c','-o',peer,'./internal/app'],{cwd:repository});
   fs.mkdirSync(fixture);execFileSync('git',['init','-q'],{cwd:fixture});
   for(const args of [['--help'],['init-db','--help'],['add','--help'],['start','--help']])execFileSync(binary,args,{cwd:fixture});
   cli('init-db');
   const first=cli('add','Audit native controls','--group','Interface');cli('add','Second control audit target');
+  const review=cli('add','Review native controls','--review-targets',first.id);
   const bindingFile=path.join(fixture,'.git','pellets-database.json');
   const binding=JSON.parse(fs.readFileSync(bindingFile));
   assert.ok(fs.realpathSync(path.resolve(path.dirname(bindingFile),binding.path)).startsWith(fs.realpathSync(fixture)+path.sep));
-  fs.writeFileSync(path.join(fixture,'fake-mode'),'planning_full');
   server=spawn(binary,['server','--port','0','--no-open'],{cwd:fixture,env});
   const origin=await new Promise((resolve,reject)=>{let out='',error='';server.stdout.on('data',d=>{out+=d;if(out.includes('\n'))resolve(out.split('\n')[0].trim());});server.stderr.on('data',d=>error+=d);server.once('error',reject);server.once('exit',code=>reject(Error(`Server ${code}: ${error}`)));});
   browser=await chromium.launch({headless:true});
   page=await browser.newPage({viewport:{width:1280,height:900},deviceScaleFactor:1,hasTouch:true});page.setDefaultTimeout(15000);
   const errors=[];page.on('pageerror',e=>errors.push(e.message));
-  const url=origin+'/projects/'+first.project+'/tasks?workspace=1';
-  await page.goto(url);await panel(true);await page.locator('#plan-tab').click();await page.locator('#plan-message').fill('Propose native control checks');await page.locator('.plan-send').click();
-  await page.locator('.plan-card').first().waitFor();await page.evaluate(()=>window.Planner.flush());
+  const url=origin+'/projects/'+first.project+'/tasks';
   for(const value of (process.env.PELLETS_NATIVE_CASE==='behavior'?[]:themes))for(const width of widths) {
-    const scene=value+'-'+width;await page.setViewportSize({width,height:900});await page.goto(url);await theme(value);await panel(true);await page.locator('#execution-tab').click();if(width===390)await panel(false);
+    const scene=value+'-'+width;await page.setViewportSize({width,height:900});await page.goto(url);await theme(value);
     await page.getByText('+ New pellet',{exact:true}).click();
     const form=page.locator('.create-popover form'),title=form.locator('[name=title]'),status=form.locator('[name=status]');
     if(await form.locator('.pellet-create-options').count())await form.locator('.pellet-create-options > summary').click();
@@ -98,49 +92,42 @@ async function nativeCheckboxes(selector) {
     await form.evaluate(e=>e.reset());await frame();assert.equal(await status.inputValue(),'open');assert.equal(await title.inputValue(),'');
     await form.getByRole('button',{name:'Create pellet',exact:true}).click();assert.equal(await title.evaluate(e=>e===document.activeElement&&!e.validity.valid),true,'Native required validation');
     await page.keyboard.press('Escape');await page.getByText('+ New pellet',{exact:true}).click();
-    await page.goto(origin+'/projects/'+first.project+'/memories?workspace=1');await page.getByText('New memory',{exact:true}).click();
+    await page.goto(origin+'/projects/'+first.project+'/memories');await page.getByText('New memory',{exact:true}).click();
     await page.locator('.create-popover textarea').fill('Unsubmitted memory draft');await primary(page.locator('.create-popover button[type=submit]'));
     await capture(scene+'-create-memory','.create-popover form');await page.locator('.create-popover textarea').fill('');await page.getByText('New memory',{exact:true}).click();
-    await panel(true);await page.locator('#plan-tab').click();await page.locator('.plan-card').first().waitFor();
-    await page.locator('[data-plan=new]').click();await page.locator('#plan-new-dialog[open]').waitFor();
-    const checkbox=page.getByRole('checkbox',{name:'Don’t ask me again'});
-    const geometry=await checkbox.evaluate(e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return [r.width,r.height,s.padding];});check(JSON.stringify(geometry)===JSON.stringify([16,16,'0px']),'Confirmation checkbox is square: '+JSON.stringify(geometry));
-    await capture(scene+'-new-chat','#plan-new-dialog');
-    await checkbox.focus();await page.keyboard.press('Space');assert.equal(await checkbox.isChecked(),true);assert.equal(await checkbox.evaluate(e=>getComputedStyle(e).outlineStyle!=='none'),true);
-    await capture(scene+'-new-chat-checked','#plan-new-dialog');
-    if(width===390)await checkbox.tap();else await page.keyboard.press('Space');assert.equal(await checkbox.isChecked(),false);
-    await page.locator('[data-plan=cancel-new]').click();assert.equal(await page.locator('.plan-card').count(),2,'Cancel retains proposals');
-    await page.goto(url);await panel(true);await page.locator('#execution-tab').click();if(width===390)await panel(false);
-    await page.locator('#assignment-popover > summary').click();await nativeCheckboxes('.assignment-form');await capture(scene+'-assignment','.assignment-form');
-    const group=page.locator('.assignment-form [name=new_group]');await group.fill('Retain unsaved assignment');await page.evaluate(()=>document.dispatchEvent(new CustomEvent('pellets-refresh')));await frame();assert.equal(await group.inputValue(),'Retain unsaved assignment');
-    await page.locator('.assignment-form .select-trigger').click();await page.keyboard.press('Escape');assert.equal(await page.locator('#assignment-popover').evaluate(e=>e.open),true);await page.keyboard.press('Escape');
-    assert.equal(await page.locator('#assignment-popover > summary').evaluate(e=>e===document.activeElement),true);
-    await page.locator('#assignment-remaining > summary').click();await nativeCheckboxes('.recipient-form');await page.keyboard.press('Escape');
-    await panel(true);await page.locator('#project-record > summary').click();await nativeCheckboxes('.routing-settings');await page.locator('#project-record > summary').click();
-    console.log(`${baseline?'CAPTURE':'PASS'} ${engine}/${scene}: primary creation, native picker/reset/validation, confirmation keyboard/touch, assignments/settings and live drafts`);
+    // Review selection in the row menu keeps a native checkbox with keyboard and touch.
+    await page.goto(url);
+    const menu=page.locator('#row-menu-'+first.id);await menu.locator(':scope > summary').click();
+    const select=menu.locator('[data-checkpoint-select]');
+    await nativeCheckboxes('#row-menu-'+first.id);await capture(scene+'-review-select','#row-menu-'+first.id+' .row-popover');
+    await select.focus();await page.keyboard.press('Space');assert.equal(await select.isChecked(),true);assert.equal(await select.evaluate(e=>getComputedStyle(e).outlineStyle!=='none'),true);
+    if(width===390)await select.tap();else await page.keyboard.press('Space');assert.equal(await select.isChecked(),false);
+    await page.keyboard.press('Escape');
+    // The checkpoint scope editor keeps native checkboxes and its unsaved choice through live updates.
+    await page.goto(url.replace('/tasks','/tasks/'+review.id)+'?edit_scope=1');await page.locator('#record-dialog[open]').waitFor();
+    await page.locator('.checkpoint-scope-options').scrollIntoViewIfNeeded();
+    await nativeCheckboxes('.checkpoint-scope-options');await capture(scene+'-checkpoint-scope','.checkpoint-scope-options');
+    const second=page.locator('.checkpoint-scope-options input[type=checkbox]').nth(1);await second.check();
+    await page.evaluate(()=>document.dispatchEvent(new CustomEvent('pellets-refresh')));await frame();
+    assert.equal(await second.isChecked(),true,'Live refresh kept the unsaved scope choice');
+    page.once('dialog',d=>d.accept());await page.keyboard.press('Escape');await page.locator('#record-dialog').waitFor({state:'hidden'});
+    console.log(`${baseline?'CAPTURE':'PASS'} ${engine}/${scene}: primary creation, native picker/reset/validation, review checkbox keyboard/touch, scope editor and live drafts`);
   }
   // Exercise actual submission after the presentation-only matrix.
-  await page.setViewportSize({width:1280,height:900});await page.goto(url);await theme('gruvbox-light');await panel(true);await page.locator('#execution-tab').click();
+  await page.setViewportSize({width:1280,height:900});await page.goto(url);await theme('gruvbox-light');
   await page.getByText('+ New pellet',{exact:true}).click();await page.locator('.create-popover [name=title]').fill('Created through native controls');if(await page.locator('.pellet-create-options').count())await page.locator('.pellet-create-options > summary').click();await page.locator('.create-popover [name=status]').selectOption('maybe_later');
   const saved=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname.endsWith('/pellets')&&r.ok());
   await page.locator('.create-popover button[type=submit]').click();await saved;
   assert.ok(cli('list','--all').some(p=>p.title==='Created through native controls'&&p.status==='maybe_later'));
-  await page.goto(origin+'/projects/'+first.project+'/memories?workspace=1');await page.getByText('New memory',{exact:true}).click();await page.locator('.create-popover textarea').fill('Native memory submission');await page.locator('.create-popover button[type=submit]').click();await page.locator('.memory-card p').filter({hasText:'Native memory submission'}).waitFor();
-  // Plain ownership exposes the existing production recovery stepper; no runtime is started.
-  cli('start',first.id);await page.goto(url);await panel(true);await page.locator('#execution-tab').click();
-  const limit=page.locator('[data-no-run-resume] input[name=limit]');await limit.waitFor();
-  assert.equal(await limit.evaluate(e=>getComputedStyle(e).appearance),'textfield');await limit.fill('9999');await page.getByRole('button',{name:'Increase pellet limit'}).click();assert.equal(await limit.inputValue(),'10000');await page.getByRole('button',{name:'Increase pellet limit'}).click();assert.equal(await limit.inputValue(),'10000');
-  await limit.fill('1');await page.getByRole('button',{name:'Decrease pellet limit'}).click();assert.equal(await limit.inputValue(),'1');await limit.fill('0');assert.equal(await limit.evaluate(e=>e.validity.rangeUnderflow),true);
-  await limit.evaluate(e=>{e.value='27';e.readOnly=true;});assert.equal(await page.getByRole('button',{name:'Increase pellet limit'}).isVisible(),false);assert.equal(await limit.inputValue(),'27');
-  await limit.evaluate(e=>{e.readOnly=false;e.disabled=true;});assert.equal(await page.getByRole('button',{name:'Increase pellet limit'}).isVisible(),false);await limit.evaluate(e=>{e.disabled=false;e.form.reset();});await frame();assert.equal(await limit.inputValue(),'100');
-  await capture('recovery-stepper','[data-no-run-resume]');
+  await page.goto(origin+'/projects/'+first.project+'/memories');await page.getByText('New memory',{exact:true}).click();await page.locator('.create-popover textarea').fill('Native memory submission');await page.locator('.create-popover button[type=submit]').click();await page.locator('.memory-card p').filter({hasText:'Native memory submission'}).waitFor();
+  await page.goto(url);
   // Forced colors keep OS checkbox glyphs and the original native select arrow.
   await page.emulateMedia({forcedColors:'active'});await page.getByText('+ New pellet',{exact:true}).click();
   const forced=await page.locator('.create-popover [name=status]').evaluate(e=>({supported:matchMedia('(forced-colors: active)').matches,appearance:getComputedStyle(e).appearance,arrow:getComputedStyle(e.parentElement,'::after').display}));
   if(forced.supported)assert.deepEqual(forced,{supported:true,appearance:'auto',arrow:'none'});
-  await page.getByText('+ New pellet',{exact:true}).click();await page.locator('#plan-tab').click();await page.locator('[data-plan=new]').click();
-  if(forced.supported)assert.equal(await page.locator('.plan-confirm-preference input').evaluate(e=>getComputedStyle(e).appearance),'auto');
-  console.log(`PASS ${engine}: native submissions, recovery min/max/read-only/disabled/reset, forced-colors ${forced.supported?'verified':'not supported by engine emulation'}`);
+  await page.getByText('+ New pellet',{exact:true}).click();await page.locator('#row-menu-'+first.id+' > summary').click();
+  if(forced.supported)assert.equal(await page.locator('#row-menu-'+first.id+' [data-checkpoint-select]').evaluate(e=>getComputedStyle(e).appearance),'auto');
+  console.log(`PASS ${engine}: native submissions, forced-colors ${forced.supported?'verified':'not supported by engine emulation'}`);
   assert.deepEqual(errors,[]);
 })().catch(e=>{console.error(e);process.exitCode=1;}).finally(async()=>{
   fs.mkdirSync(artifacts,{recursive:true});fs.writeFileSync(path.join(artifacts,engine+'-'+(baseline?'before':'after')+(process.env.PELLETS_NATIVE_CASE==='behavior'?'-behavior':'')+'-observations.json'),JSON.stringify(captures,null,2));

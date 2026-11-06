@@ -3,9 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
-	"slices"
 
 	"pellets/internal/domain"
 	"pellets/internal/storage"
@@ -153,12 +151,8 @@ func (r *GroupRepository) RenameGroup(ctx context.Context, project storage.Proje
 		if collision {
 			return domain.NewError(domain.Conflict, "group_name_conflict", "a group with that exact name already exists in this project", map[string]any{"name": name})
 		}
-		// Rewrite only current preferences, never saved execution selections or drafts.
 		_, err := conn.ExecContext(ctx, `UPDATE groups SET name=?,revision=revision+1,updated_at=MAX(updated_at,julianday('now')) WHERE group_id=?`, name, id)
-		if err != nil {
-			return err
-		}
-		return renameRoutingGroup(ctx, conn, project, g.Name, name)
+		return err
 	})
 }
 func (r *GroupRepository) update(ctx context.Context, project storage.Project, id, revision int64, f func(*sql.Conn, storage.Group) error) (storage.Group, error) {
@@ -175,70 +169,6 @@ func (r *GroupRepository) update(ctx context.Context, project storage.Project, i
 		}
 		return readGroup(ctx, conn, project, id)
 	})
-}
-func renameRoutingGroup(ctx context.Context, conn *sql.Conn, project storage.Project, oldName, newName string) error {
-	rows, err := conn.QueryContext(ctx, `SELECT workspace_id,mode,include_ungrouped,groups_json FROM workspace_group_assignments WHERE project_id=?`, project.ID)
-	if err != nil {
-		return err
-	}
-	changed := []storage.WorkspaceAssignment{}
-	for rows.Next() {
-		var a storage.WorkspaceAssignment
-		var raw string
-		if err = rows.Scan(&a.WorkspaceID, &a.Mode, &a.IncludeUngrouped, &raw); err != nil {
-			break
-		}
-		if err = json.Unmarshal([]byte(raw), &a.Groups); err != nil {
-			break
-		}
-		if !slices.Contains(a.Groups, oldName) {
-			continue
-		}
-		for i, name := range a.Groups {
-			if name == oldName {
-				a.Groups[i] = newName
-			}
-		}
-		slices.Sort(a.Groups)
-		if err = storage.ValidateWorkspaceAssignment(a); err != nil {
-			break
-		}
-		changed = append(changed, a)
-	}
-	rowErr := rows.Err()
-	closeErr := rows.Close()
-	if err != nil {
-		return err
-	}
-	if rowErr != nil {
-		return rowErr
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	for _, a := range changed {
-		raw, err := json.Marshal(a.Groups)
-		if err != nil {
-			return err
-		}
-		if _, err = conn.ExecContext(ctx, "UPDATE workspace_group_assignments SET groups_json=? WHERE workspace_id=?", string(raw), a.WorkspaceID); err != nil {
-			return err
-		}
-	}
-	// Even an editor that had not selected this name must refresh its choices.
-	if _, err = conn.ExecContext(ctx, `INSERT INTO project_group_routing(project_id,revision) VALUES(?,1) ON CONFLICT(project_id) DO UPDATE SET revision=revision+1`, project.ID); err != nil {
-		return err
-	}
-	routing, err := readProjectRouting(ctx, conn, project)
-	if err != nil {
-		return err
-	}
-	for _, a := range routing.Assignments {
-		if err := storage.ValidateWorkspaceSelection(routing.Selection(a.WorkspaceID)); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 func groupStorageError(err error) error {
 	if err == nil {

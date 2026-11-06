@@ -54,7 +54,7 @@ async function refresh() {
   page.setDefaultTimeout(12000);
   const errors=[];page.on('pageerror',e=>errors.push(e.message));
   await page.addInitScript(()=>document.addEventListener('datastar-fetch',e=>{if(e.detail.type==='finished'&&e.detail.el===document.body)window.refreshes=(window.refreshes||0)+1;}));
-  const url=origin+'/projects/'+record.project+'/tasks?workspace=1';
+  const url=origin+'/projects/'+record.project+'/tasks';
   await page.goto(url);
   if(process.env.PELLETS_EDITING_CASE==='headers') {
     for(const kind of ['pellet','memory','group']) for(const theme of ['gruvbox-light','gruvbox-dark','light','dark','icy']) for(const width of [1280,1092,390]) {
@@ -110,15 +110,6 @@ async function refresh() {
   await page.setViewportSize({width:1280,height:900});await page.evaluate(()=>window.Workbench.applyTheme('gruvbox-light'));
   // Record title is directly editable; modes and dirty guards remain intentional.
   if(!baseline){
-    const settings=page.locator('#project-record');
-    await settings.locator('summary').click();
-    const enabled=settings.locator('[name=enabled]');await enabled.uncheck();
-    const version=await settings.locator('[name=version]').inputValue();
-    await page.keyboard.press('Escape');await refresh();
-    await settings.locator('summary').click();
-    assert.equal(await enabled.isChecked(),false,'Collapsed settings retain unsaved routing through live updates');
-    assert.equal(await settings.locator('[name=version]').inputValue(),version);
-    await enabled.check();await settings.locator('summary').click();
     // Memory creation uses the same disclosure behavior and retains required validation.
     await page.locator('.area-tabs a').filter({hasText:'Memories'}).click();
     const creation=page.locator('.create-popover');await creation.locator(':scope > summary').click();
@@ -177,34 +168,8 @@ async function refresh() {
     assert.equal(cli('memory','show',String(memory.id)).text,'My unfinished memory');
   }
   await dialog.getByRole('button',{name:'Cancel',exact:true}).click();await dialog.waitFor({state:'hidden'});
-  // A pending new-chat preference must not hide or replace the current chat.
   await page.locator('.area-tabs a').filter({hasText:'Queue'}).click();
-  if (!await page.locator('#right-panel').isVisible()) await page.locator('#toggle-execution').click();
-  await page.locator('#plan-tab').click();await page.locator('#plan-message').fill('Keep this chat');
-  await page.evaluate(()=>window.Planner.flush());
-  await page.locator('[data-plan=new]').click();await page.locator('#plan-new-dialog[open]').waitFor();
-  await page.locator('#plan-skip-new-confirmation').check();
-  let releaseSetting, settingStarted;
-  const started=new Promise(r=>settingStarted=r), release=new Promise(r=>releaseSetting=r);
-  await page.route('**/settings',async route=>{
-    if(route.request().method()==='POST'&&route.request().postDataJSON()?.key==='skip_new_chat_confirmation'){
-      settingStarted();await release;await route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:'Fixture preference unavailable'})});
-    }else await route.continue();
-  });
-  await page.locator('[data-plan=confirm-new]').click();await started;
-  await refresh();
-  check(await page.locator('[data-plan=confirm-new]').isDisabled(),'Pending new-chat confirmation stays disabled through live refresh');
-  await backdrop('#plan-new-dialog');
-  check(await page.locator('#plan-new-dialog').evaluate(e=>e.open),'Pending new-chat confirmation rejects backdrop dismissal');
-  await capture('new-chat-pending',{x:250,y:220,width:780,height:460});
-  releaseSetting();await page.waitForFunction(()=>!document.querySelector('[data-plan=cancel-new]').disabled);
-  await page.unroute('**/settings');
-  if(!await page.locator('#plan-new-dialog').evaluate(e=>e.open))await page.locator('[data-plan=new]').click();
-  await page.keyboard.press('Escape');await page.locator('#plan-new-dialog').waitFor({state:'hidden'});
-  assert.equal(await page.locator('#plan-message').inputValue(),'Keep this chat');
   if(!baseline){
-    await page.locator('#execution-tab').click();
-    await page.locator('.area-tabs a').filter({hasText:'Queue'}).click();
     const row=page.locator('.pellet-row').first();
     await row.locator('.row-menu > summary').click();await row.locator('[data-insert-checkpoint=after]').click();
     const insertion=page.locator('#insert-dialog');
