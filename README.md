@@ -21,6 +21,7 @@ repository. Because the repository is named `pellets` rather than
 
 ```text
 brew tap isaksky/pellets https://github.com/isaksky/pellets.git
+brew trust --tap isaksky/pellets   # Recent Homebrew requires trusting third-party taps.
 brew install isaksky/pellets/pl
 pl --version
 ```

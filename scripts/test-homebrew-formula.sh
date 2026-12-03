@@ -60,12 +60,16 @@ fi
 
 work_directory="$(mktemp -d "${TMPDIR:-/tmp}/pellets-homebrew-test.XXXXXX")"
 homebrew_cache="$work_directory/cache"
+# Recent Homebrew refuses formulae from untrusted third-party taps. Commands
+# that load the formula share a trust file inside the work directory, so the
+# test never adds a lasting trust entry for the user.
+trust_config="$work_directory/config"
 cleanup() {
   local original_status=$?
   local cleanup_status=0
   set +e
   if brew list --versions pl >/dev/null 2>&1; then
-    HOMEBREW_NO_AUTO_UPDATE=1 brew uninstall "$tap_name/pl" >/dev/null
+    XDG_CONFIG_HOME="$trust_config" HOMEBREW_NO_AUTO_UPDATE=1 brew uninstall "$tap_name/pl" >/dev/null
     [[ $? -eq 0 ]] || cleanup_status=1
   fi
   if brew tap | grep -Fqx "$tap_name"; then
@@ -88,16 +92,20 @@ cleanup() {
 }
 trap cleanup EXIT
 
-mkdir -p "$homebrew_cache"
+mkdir -p "$homebrew_cache" "$trust_config"
 HOMEBREW_NO_AUTO_UPDATE=1 brew tap "$tap_name" "$repository_root"
+if brew help trust >/dev/null 2>&1; then
+  XDG_CONFIG_HOME="$trust_config" HOMEBREW_NO_AUTO_UPDATE=1 brew trust --tap "$tap_name"
+fi
 tap_repository="$(brew --repo "$tap_name")"
 mkdir -p "$tap_repository/Formula"
 cp "$repository_root/Formula/pl.rb" "$tap_repository/Formula/pl.rb"
-cached_archive="$(HOMEBREW_CACHE="$homebrew_cache" HOMEBREW_NO_AUTO_UPDATE=1 \
+cached_archive="$(XDG_CONFIG_HOME="$trust_config" HOMEBREW_CACHE="$homebrew_cache" HOMEBREW_NO_AUTO_UPDATE=1 \
   brew --cache --formula "$tap_name/pl")"
 mkdir -p "$(dirname -- "$cached_archive")"
 cp "$release_directory/$native_archive" "$cached_archive"
 
+XDG_CONFIG_HOME="$trust_config" \
 HOMEBREW_CACHE="$homebrew_cache" \
 HOMEBREW_NO_AUTO_UPDATE=1 \
 HOMEBREW_FORMULA_BUILD_NETWORK=deny \
@@ -108,10 +116,11 @@ ALL_PROXY=http://127.0.0.1:1 \
 NO_PROXY= \
   brew install "$tap_name/pl"
 
+XDG_CONFIG_HOME="$trust_config" \
 HOMEBREW_NO_AUTO_UPDATE=1 \
 HOMEBREW_FORMULA_TEST_NETWORK=deny \
   brew test "$tap_name/pl"
-version_output="$("$(brew --prefix "$tap_name/pl")/bin/pl" --version)"
+version_output="$("$(XDG_CONFIG_HOME="$trust_config" brew --prefix "$tap_name/pl")/bin/pl" --version)"
 if [[ "$version_output" != "pl $version (JSON schema 1)" ]]; then
   printf 'unexpected Homebrew-installed version output: %s\n' "$version_output" >&2
   exit 1

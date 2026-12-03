@@ -83,7 +83,7 @@ restore the target or repair the binding after stopping Pellets commands. Invali
 bindings return `database_binding_failed` (exit 5). Neither permits fallback or
 creation. Conflicting discovered databases return `database_binding_conflict`
 (exit 4). Setup lock contention returns `database_binding_busy` (exit 4) after
-five seconds with `lock_path`; retry, or remove a stale lock directory only after
+30 seconds with `lock_path`; retry, or remove a stale lock directory only after
 confirming no setup remains active.
 
 Project codes are generated without prompting. The logical repository name is the directory containing a `.git` common directory, or a bare common-directory basename with one terminal `.git` removed. Pellets lowercases ASCII letters, preserves ASCII digits, collapses every run of other characters into one hyphen, and trims edge hyphens. A non-empty normalized name of at most 12 bytes is the first candidate. Empty or longer names, and candidates already reserved as either a canonical code or redirect, use up to three normalized prefix bytes (or `p`), `-`, and the first eight lowercase hexadecimal SHA-256 digits over `true:<relative-common-dir>` or `false:<absolute-common-dir>`, using the same slash/case normalization stored in SQLite. If that candidate is occupied, attempts rehash the identity plus a NUL byte and the increasing canonical decimal attempt. Allocation and registration share one immediate transaction. An already-known common-directory identity ignores new checkout names and always reuses its stored current canonical code.

@@ -89,7 +89,9 @@ func withDatabaseBinding(ctx context.Context, commonDir string, bootstrap func()
 		return bootstrap()
 	}
 	lockPath := filepath.Join(commonDir, databaseBindingName+".lock")
-	deadline := time.Now().Add(5 * time.Second)
+	// The winner creates and migrates a new database while holding the lock,
+	// which can take several seconds on slow or loaded machines.
+	deadline := time.Now().Add(databaseBindingWait)
 	for {
 		err := mkdir(lockPath, 0o700)
 		if err == nil {
@@ -144,6 +146,10 @@ func withDatabaseBinding(ctx context.Context, commonDir string, bootstrap func()
 	}
 	return database, nil
 }
+
+// databaseBindingWait bounds how long first use waits for another worktree's
+// setup before reporting database_binding_busy.
+const databaseBindingWait = 30 * time.Second
 
 func readDatabaseBinding(commonDir string) (Database, bool, error) {
 	path := filepath.Join(commonDir, databaseBindingName)
