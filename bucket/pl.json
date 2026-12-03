@@ -1,11 +1,11 @@
 {
-    "version": "0.6.0",
+    "version": "0.7.0",
     "homepage": "https://github.com/isaksky/pellets",
     "license": "Apache-2.0",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/isaksky/pellets/releases/download/v0.6.0/pellets_0.6.0_windows_amd64.zip",
-            "hash": "630ba670ad3cb3e8124f55e13af4f08a0b76605c8bdf1381e7b0bddd95fc5936"
+            "url": "https://github.com/isaksky/pellets/releases/download/v0.7.0/pellets_0.7.0_windows_amd64.zip",
+            "hash": "67d94ea719ff2759f294fd827dbd8d84633c7d730f1ec3783cd43874d3e6b1aa"
         }
     },
     "bin": "pl.exe"
