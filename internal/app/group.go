@@ -72,6 +72,21 @@ func (m GroupManager) Rename(ctx context.Context, db Database, cwd, code string,
 	})
 }
 
+// Delete permanently removes one group without member pellets at the
+// observed revision.
+func (m GroupManager) Delete(ctx context.Context, db Database, cwd, code string, id, revision int64, options storage.GroupDeleteOptions) (storage.Group, error) {
+	return withGroups(ctx, m, db, cwd, code, func(r storage.GroupRepository, p storage.Project) (storage.Group, error) {
+		return r.DeleteGroup(ctx, p, id, revision, options)
+	})
+}
+
+// Prune permanently removes every group without member pellets.
+func (m GroupManager) Prune(ctx context.Context, db Database, cwd, code string, options storage.GroupPruneOptions) ([]storage.Group, error) {
+	return withGroups(ctx, m, db, cwd, code, func(r storage.GroupRepository, p storage.Project) ([]storage.Group, error) {
+		return r.PruneGroups(ctx, p, options)
+	})
+}
+
 func (a *WebApplication) ListGroups(ctx context.Context, p storage.Project) ([]storage.Group, error) {
 	r, ok := a.Reader.(storage.GroupReader)
 	if !ok {

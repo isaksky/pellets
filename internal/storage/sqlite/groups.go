@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 
 	"pellets/internal/domain"
 	"pellets/internal/storage"
@@ -170,6 +171,144 @@ func (r *GroupRepository) update(ctx context.Context, project storage.Project, i
 		return readGroup(ctx, conn, project, id)
 	})
 }
+
+// transact runs f in an immediate transaction, committing only when commit is
+// true. Dry runs take the same lock and checks, then roll back.
+func (r *GroupRepository) transact(ctx context.Context, commit bool, f func(*sql.Conn) error) error {
+	conn, err := r.db.Conn(ctx)
+	if err != nil {
+		return groupStorageError(err)
+	}
+	defer conn.Close()
+	if _, err = conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return groupStorageError(err)
+	}
+	defer conn.ExecContext(context.Background(), "ROLLBACK")
+	if err = f(conn); err != nil || !commit {
+		return groupStorageError(err)
+	}
+	_, err = conn.ExecContext(ctx, "COMMIT")
+	return groupStorageError(err)
+}
+
+// DeleteGroup removes one group at the observed revision. Any member pellet,
+// including a closed one awaiting purge, keeps the group; nothing is ungrouped.
+func (r *GroupRepository) DeleteGroup(ctx context.Context, project storage.Project, id, revision int64, options storage.GroupDeleteOptions) (storage.Group, error) {
+	var deleted storage.Group
+	err := r.transact(ctx, !options.DryRun, func(conn *sql.Conn) error {
+		g, err := readGroup(ctx, conn, project, id)
+		if err != nil {
+			return err
+		}
+		if revision < 1 || g.Revision != revision {
+			return domain.NewError(domain.Conflict, "group_revision_conflict", "group changed; reload it before deleting", map[string]any{"group_id": id, "revision": g.Revision})
+		}
+		members, total, err := groupMemberCounts(ctx, conn, g.ID)
+		if err != nil {
+			return err
+		}
+		if total > 0 {
+			return domain.NewError(domain.Conflict, "group_not_empty",
+				"group still has member pellets; move or ungroup open pellets and purge closed ones before deleting it",
+				map[string]any{"group_id": g.ID, "name": g.Name, "member_count": total, "members": members})
+		}
+		if !options.DryRun {
+			if err := deleteGroupRow(ctx, conn, g.ID); err != nil {
+				return err
+			}
+		}
+		deleted = g
+		return nil
+	})
+	if err != nil {
+		return storage.Group{}, err
+	}
+	return deleted, nil
+}
+
+// PruneGroups removes every group without member pellets of any status. With
+// Expected, the current selection must match the previewed IDs and revisions.
+func (r *GroupRepository) PruneGroups(ctx context.Context, project storage.Project, options storage.GroupPruneOptions) ([]storage.Group, error) {
+	var selected []storage.Group
+	err := r.transact(ctx, !options.DryRun, func(conn *sql.Conn) error {
+		if err := ensureStoredProject(ctx, conn, project); err != nil {
+			return err
+		}
+		rows, err := conn.QueryContext(ctx, groupSelect+` WHERE project_id=?
+ AND NOT EXISTS(SELECT 1 FROM pellets p WHERE p.group_record_id=groups.group_id)
+ ORDER BY name COLLATE BINARY,group_id`, project.ID)
+		if err != nil {
+			return err
+		}
+		selected = []storage.Group{}
+		for rows.Next() {
+			g, err := scanGroup(rows)
+			if err != nil {
+				rows.Close()
+				return err
+			}
+			selected = append(selected, g)
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return err
+		}
+		if options.Expected != nil {
+			if len(selected) != len(options.Expected) {
+				return confirmationChanged()
+			}
+			for i, g := range selected {
+				if g.ID != options.Expected[i].ID || g.Revision != options.Expected[i].Revision {
+					return confirmationChanged()
+				}
+			}
+		}
+		if options.DryRun {
+			return nil
+		}
+		for _, g := range selected {
+			if err := deleteGroupRow(ctx, conn, g.ID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return selected, nil
+}
+
+func groupMemberCounts(ctx context.Context, conn *sql.Conn, id int64) (map[string]int64, int64, error) {
+	rows, err := conn.QueryContext(ctx, "SELECT status,COUNT(*) FROM pellets WHERE group_record_id=? GROUP BY status ORDER BY status", id)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	counts, total := map[string]int64{}, int64(0)
+	for rows.Next() {
+		var status string
+		var n int64
+		if err := rows.Scan(&status, &n); err != nil {
+			return nil, 0, err
+		}
+		counts[status] = n
+		total += n
+	}
+	return counts, total, rows.Err()
+}
+
+func deleteGroupRow(ctx context.Context, conn *sql.Conn, id int64) error {
+	result, err := conn.ExecContext(ctx, "DELETE FROM groups WHERE group_id=?", id)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err == nil && n != 1 {
+		err = fmt.Errorf("deleted %d group rows for group %d, want 1", n, id)
+	}
+	return err
+}
+
 func groupStorageError(err error) error {
 	if err == nil {
 		return nil

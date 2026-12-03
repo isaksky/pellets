@@ -20,18 +20,27 @@ const groupUsage = `pl [--project CODE] group create NAME [--context TEXT | --co
   pl [--project CODE] group show GROUP_ID
   pl [--project CODE] group edit GROUP_ID (--context TEXT | --context-file PATH | --clear-context) [--revision N]
   pl [--project CODE] group rename GROUP_ID NEW_NAME [--revision N]
+  pl [--project CODE] group delete GROUP_ID [--revision N] [--dry-run | --yes]
+  pl [--project CODE] group prune [--dry-run | --yes]
 
 Groups belong to the current logical project, or global --project CODE.
 GROUP_ID is the stable positive integer from group list/create/show.
 Names are exact, case-sensitive UTF-8. Duplicate names are rejected, never merged.
 Create without context makes an empty group, with no pellets required.
 Context is literal UTF-8 Markdown (at most 1 MiB); fences and newlines are preserved.
---context-file - explicitly reads stdin to EOF; no group command prompts.
+--context-file - explicitly reads stdin to EOF.
 --context '' or an empty file clears context; an omitted edit is an error.
 --revision N checks the revision previously read; stale writes fail without changes.
 Omitting --revision uses the current revision, still checking for concurrent writes.
 Use --json or --pretty before group for stable, non-interactive machine output.
 Group lists omit context; show includes the complete context document.
+
+Delete and prune permanently remove groups and their context. A group is only
+removed when no pellet belongs to it, including closed pellets not yet purged;
+move or ungroup members (pl edit) and purge closed ones first. In a terminal,
+both preview and prompt for confirmation; automation requires --dry-run or --yes.
+Prune removes every group in the project with no member pellets.
+A later pl add/edit --group with a deleted name creates a new, empty group.
 
 Examples (POSIX shell; replace 7 with the returned group ID):
   pl group create parser-rollout
@@ -40,6 +49,9 @@ Examples (POSIX shell; replace 7 with the returned group ID):
   pl --json --project foo group edit 7 --context-file context.md --revision 1
   pl group edit 7 --context ''
   pl group rename 7 parser-v2 --revision 3
+  pl group delete 7 --dry-run
+  pl --json group delete 7 --revision 4 --yes
+  pl --project foo group prune
 pl group edit 7 --context-file - <<'MARKDOWN'
 # Shared context
 ` + "```mermaid\nflowchart LR\n  A --> B\n```" + `
@@ -54,9 +66,9 @@ of selecting or inspecting a pellet; no extra group lookup is required.`
 // GroupCommand manages shared project context independently of queue members.
 func GroupCommand(manager app.GroupManager) Command {
 	return Command{
-		Name: "group", Summary: "Create, list, show, edit, or rename shared group context.",
+		Name: "group", Summary: "Create, list, show, edit, rename, or delete shared group context.",
 		Usage:                 groupUsage,
-		Subcommands:           []string{"create", "list", "show", "edit", "rename"},
+		Subcommands:           []string{"create", "list", "show", "edit", "rename", "delete", "prune"},
 		Parse:                 parseGroup,
 		NeedsCurrentWorkspace: func(globals GlobalOptions, _ any) bool { return globals.Project == "" },
 		ResultName:            func(value any) string { return "group " + value.(groupInput).Action },
@@ -73,6 +85,12 @@ func GroupCommand(manager app.GroupManager) Command {
 					result[i] = newGroupSummary(group)
 				}
 				return result, nil
+			}
+			if input.Action == "delete" {
+				return runGroupDelete(ctx, manager, invocation, input)
+			}
+			if input.Action == "prune" {
+				return runGroupPrune(ctx, manager, invocation)
 			}
 			markdown, err := resolveGroupContext(input, invocation)
 			if err != nil {
@@ -97,17 +115,7 @@ func GroupCommand(manager app.GroupManager) Command {
 				} else {
 					group, err = manager.Rename(ctx, db, cwd, project, input.ID, revision, input.Name)
 				}
-				if err != nil && domain.PublicError(err).Code == "group_revision_conflict" {
-					public := domain.PublicError(err)
-					reload := []string{"pl", "--json"}
-					if project != "" {
-						reload = append(reload, "--project", project)
-					}
-					reload = append(reload, "group", "show", strconv.FormatInt(input.ID, 10))
-					return nil, domain.NewError(domain.Conflict, public.Code,
-						"group changed; inspect it with group show, reconcile your changes, then retry with its revision",
-						map[string]any{"group_id": input.ID, "revision": public.Details["revision"], "expected_revision": revision, "reload_argv": reload})
-				}
+				err = groupRevisionConflict(err, project, input.ID, revision)
 			}
 			if err != nil {
 				return nil, err
@@ -115,6 +123,114 @@ func GroupCommand(manager app.GroupManager) Command {
 			return newGroupData(group), nil
 		},
 	}
+}
+
+// groupRevisionConflict adds the reload command to a stale-revision failure.
+func groupRevisionConflict(err error, project string, id, revision int64) error {
+	if err == nil || domain.PublicError(err).Code != "group_revision_conflict" {
+		return err
+	}
+	public := domain.PublicError(err)
+	reload := []string{"pl", "--json"}
+	if project != "" {
+		reload = append(reload, "--project", project)
+	}
+	reload = append(reload, "group", "show", strconv.FormatInt(id, 10))
+	return domain.NewError(domain.Conflict, public.Code,
+		"group changed; inspect it with group show, reconcile your changes, then retry with its revision",
+		map[string]any{"group_id": id, "revision": public.Details["revision"], "expected_revision": revision, "reload_argv": reload})
+}
+
+// runGroupDelete checks emptiness and the revision before any prompt, so a
+// terminal user is never asked to approve a deletion that cannot happen.
+func runGroupDelete(ctx context.Context, manager app.GroupManager, invocation Invocation, input groupInput) (any, error) {
+	db, cwd, project := invocationDatabase(invocation), invocation.WorkingDirectory, invocation.Globals.Project
+	revision := input.Revision
+	if revision == 0 {
+		current, err := manager.Read(ctx, db, cwd, project, input.ID)
+		if err != nil {
+			return nil, err
+		}
+		revision = current.Revision
+	}
+	if !input.DryRun && !input.Yes {
+		preview, err := manager.Delete(ctx, db, cwd, project, input.ID, revision, storage.GroupDeleteOptions{DryRun: true})
+		if err != nil {
+			return nil, groupRevisionConflict(err, project, input.ID, revision)
+		}
+		if err := output.WriteHuman(invocation.Stdout, fmt.Sprintf("Permanently delete group %d %q (revision %d) and its context:\n%s",
+			preview.ID, preview.Name, preview.Revision, groupContextPreview(preview))); err != nil {
+			return nil, err
+		}
+		confirmed, err := newInteraction(invocation.Stdin, invocation.Stdout).confirm("Delete this group permanently? [y/N]: ")
+		if err != nil {
+			return nil, err
+		}
+		if !confirmed {
+			return cancelledData{}, nil
+		}
+		revision = preview.Revision
+	}
+	group, err := manager.Delete(ctx, db, cwd, project, input.ID, revision, storage.GroupDeleteOptions{DryRun: input.DryRun})
+	if err != nil {
+		return nil, groupRevisionConflict(err, project, input.ID, revision)
+	}
+	return groupDeleteData{DryRun: input.DryRun, Group: newGroupData(group)}, nil
+}
+
+// runGroupPrune binds an interactive approval to the exact previewed groups.
+func runGroupPrune(ctx context.Context, manager app.GroupManager, invocation Invocation) (any, error) {
+	input := invocation.Input.(groupInput)
+	db, cwd, project := invocationDatabase(invocation), invocation.WorkingDirectory, invocation.Globals.Project
+	options := storage.GroupPruneOptions{DryRun: input.DryRun}
+	if !input.DryRun && !input.Yes {
+		plan, err := manager.Prune(ctx, db, cwd, project, storage.GroupPruneOptions{DryRun: true})
+		if err != nil {
+			return nil, err
+		}
+		if len(plan) == 0 {
+			return newGroupPruneData(false, plan), nil
+		}
+		if _, err := fmt.Fprintln(invocation.Stdout, "Permanently delete these groups, which have no member pellets, and their context:"); err != nil {
+			return nil, err
+		}
+		if err := newGroupPruneData(false, plan).renderEntries(invocation.Stdout); err != nil {
+			return nil, err
+		}
+		confirmed, err := newInteraction(invocation.Stdin, invocation.Stdout).confirm("Delete these groups permanently? [y/N]: ")
+		if err != nil {
+			return nil, err
+		}
+		if !confirmed {
+			return cancelledData{}, nil
+		}
+		options.Expected = plan
+	}
+	groups, err := manager.Prune(ctx, db, cwd, project, options)
+	if err != nil {
+		return nil, err
+	}
+	return newGroupPruneData(input.DryRun, groups), nil
+}
+
+const groupContextPreviewLines = 10
+
+// groupContextPreview shows the start of the context being deleted, escaped
+// like other human output; the complete document remains in group show.
+func groupContextPreview(group storage.Group) string {
+	if group.Context == "" {
+		return "  (empty context)\n"
+	}
+	lines := strings.SplitAfter(strings.TrimSuffix(group.Context, "\n"), "\n")
+	var b strings.Builder
+	for i, line := range lines {
+		if i == groupContextPreviewLines {
+			fmt.Fprintf(&b, "  ... %d more line(s); see pl group show %d\n", len(lines)-i, group.ID)
+			break
+		}
+		b.WriteString("  " + strings.TrimSuffix(line, "\n") + "\n")
+	}
+	return b.String()
 }
 
 type groupInput struct {
@@ -125,18 +241,20 @@ type groupInput struct {
 	Context     *string
 	ContextFile *string
 	Clear       bool
+	DryRun      bool
+	Yes         bool
 }
 
 func parseGroup(args []string) (any, error) {
 	if len(args) == 0 {
-		return nil, domain.NewError(domain.Usage, "missing_subcommand", "group requires create, list, show, edit, or rename", map[string]any{"command": "group"})
+		return nil, domain.NewError(domain.Usage, "missing_subcommand", "group requires create, list, show, edit, rename, delete, or prune", map[string]any{"command": "group"})
 	}
 	input := groupInput{Action: args[0]}
 	args = args[1:]
 	count := 0
 	switch input.Action {
-	case "list":
-	case "create", "show", "edit":
+	case "list", "prune":
+	case "create", "show", "edit", "delete":
 		count = 1
 	case "rename":
 		count = 2
@@ -167,7 +285,8 @@ func parseGroup(args []string) (any, error) {
 		name, value, hasValue := splitOption(argument)
 		allowed := (input.Action == "create" || input.Action == "edit") && (name == "--context" || name == "--context-file") ||
 			input.Action == "edit" && name == "--clear-context" ||
-			(input.Action == "edit" || input.Action == "rename") && name == "--revision"
+			(input.Action == "edit" || input.Action == "rename" || input.Action == "delete") && name == "--revision" ||
+			(input.Action == "delete" || input.Action == "prune") && (name == "--dry-run" || name == "--yes")
 		if !allowed {
 			return nil, unknownFlag(name)
 		}
@@ -175,11 +294,18 @@ func parseGroup(args []string) (any, error) {
 			return nil, duplicateCommandFlag(name)
 		}
 		seen[name] = true
-		if name == "--clear-context" {
+		if name == "--clear-context" || name == "--dry-run" || name == "--yes" {
 			if hasValue {
 				return nil, flagTakesNoValue(name)
 			}
-			input.Clear = true
+			switch name {
+			case "--clear-context":
+				input.Clear = true
+			case "--dry-run":
+				input.DryRun = true
+			default:
+				input.Yes = true
+			}
 			args = args[1:]
 			continue
 		}
@@ -204,7 +330,7 @@ func parseGroup(args []string) (any, error) {
 		}
 	}
 	if len(positional) != count {
-		return nil, domain.NewError(domain.Usage, "missing_group_argument", "group "+input.Action+" requires "+map[string]string{"create": "NAME", "show": "GROUP_ID", "edit": "GROUP_ID", "rename": "GROUP_ID NEW_NAME"}[input.Action], nil)
+		return nil, domain.NewError(domain.Usage, "missing_group_argument", "group "+input.Action+" requires "+map[string]string{"create": "NAME", "show": "GROUP_ID", "edit": "GROUP_ID", "rename": "GROUP_ID NEW_NAME", "delete": "GROUP_ID"}[input.Action], nil)
 	}
 	if input.Action == "create" {
 		input.Name = positional[0]
@@ -228,6 +354,9 @@ func parseGroup(args []string) (any, error) {
 	}
 	if input.Clear && input.Context != nil {
 		return nil, conflictingFlags("--clear-context", "--context")
+	}
+	if input.DryRun && input.Yes {
+		return nil, conflictingFlags("--dry-run", "--yes")
 	}
 	if input.Clear && input.ContextFile != nil {
 		return nil, conflictingFlags("--clear-context", "--context-file")
@@ -332,6 +461,67 @@ func (data groupListData) RenderHuman(writer io.Writer) error {
 	}
 	for _, group := range data {
 		if _, err := fmt.Fprintf(writer, "%d  %q  revision=%d\n", group.ID, group.Name, group.Revision); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type groupDeleteData struct {
+	DryRun bool      `json:"dry_run"`
+	Group  groupData `json:"group"`
+}
+
+func (data groupDeleteData) RenderHuman(writer io.Writer) error {
+	verb := "Deleted"
+	if data.DryRun {
+		verb = "Would delete"
+	}
+	_, err := fmt.Fprintf(writer, "%s group %d  %q  revision=%d\n", verb, data.Group.ID, data.Group.Name, data.Group.Revision)
+	return err
+}
+
+type groupPruneEntry struct {
+	groupSummary
+	ContextBytes int `json:"context_bytes"`
+}
+
+type groupPruneData struct {
+	DryRun bool              `json:"dry_run"`
+	Count  int               `json:"count"`
+	Groups []groupPruneEntry `json:"groups"`
+}
+
+func newGroupPruneData(dryRun bool, groups []storage.Group) groupPruneData {
+	data := groupPruneData{DryRun: dryRun, Count: len(groups), Groups: make([]groupPruneEntry, len(groups))}
+	for i, group := range groups {
+		data.Groups[i] = groupPruneEntry{groupSummary: newGroupSummary(group), ContextBytes: len(group.Context)}
+	}
+	return data
+}
+
+func (data groupPruneData) RenderHuman(writer io.Writer) error {
+	verb := "Pruned"
+	if data.DryRun {
+		verb = "Would prune"
+	}
+	noun := "groups"
+	if data.Count == 1 {
+		noun = "group"
+	}
+	if _, err := fmt.Fprintf(writer, "%s %d empty %s.\n", verb, data.Count, noun); err != nil {
+		return err
+	}
+	return data.renderEntries(writer)
+}
+
+func (data groupPruneData) renderEntries(writer io.Writer) error {
+	for _, group := range data.Groups {
+		detail := "empty context"
+		if group.ContextBytes > 0 {
+			detail = fmt.Sprintf("context=%d bytes", group.ContextBytes)
+		}
+		if err := output.WriteHuman(writer, fmt.Sprintf("  %d  %q  revision=%d  %s\n", group.ID, group.Name, group.Revision, detail)); err != nil {
 			return err
 		}
 	}

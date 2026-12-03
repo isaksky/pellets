@@ -22,7 +22,7 @@ func TestCompiledGroupContextFilesStdinAndNoninteractiveOutput(t *testing.T) {
 		t.Fatalf("git init: %v\n%s", err, output)
 	}
 	help := runFoundationCLI(t, executable, root, "--help")
-	if help.exit != 0 || !strings.Contains(help.stdout, "group        Create, list, show, edit, or rename") {
+	if help.exit != 0 || !strings.Contains(help.stdout, "group        Create, list, show, edit, rename, or delete") {
 		t.Fatalf("group missing from help: %+v", help)
 	}
 	markdown := "# Markdown Ω\r\n\n```mermaid\nflowchart LR\n\tA --> B\n```\n\n`backticks` $literal\n"

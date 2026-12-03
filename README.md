@@ -413,6 +413,9 @@ pl --json group edit 7 --context-file context.md
 pl --json group edit 7 --context ''       # Deliberately clear context.
 pl --json group edit 7 --clear-context   # Equivalent explicit clearing option.
 pl --json group rename 7 parser-v2
+pl --json group delete 7 --dry-run       # Check that it has no member pellets.
+pl --json group delete 7 --yes           # Permanently delete it and its context.
+pl --json group prune --yes              # Delete every group with no pellets.
 ```
 
 Creation without context creates an empty document. Editing requires an explicit
@@ -420,6 +423,12 @@ context option; omission never clears it. An empty file also clears context.
 Creation rejects an existing exact name, including a group created by adding a
 pellet. Rename preserves the ID, context, members, and current workspace routing;
 it rejects collisions and never merges groups.
+
+Delete and prune permanently remove groups and their context, but only groups
+that no pellet belongs to, including closed pellets not yet purged. Move or
+ungroup open members with `pl edit` and purge closed ones first; to clear out
+finished work, run `pl purge` and then `pl group prune`. In a terminal both
+preview and ask for confirmation; scripts pass `--dry-run` or `--yes`.
 
 Use global `--project` to select another registered project. Scripts and agents
 select `--json` or `--pretty` before the command and can pass the revision they
@@ -434,7 +443,8 @@ pl --json --project foo group rename 7 parser-v2 --revision 4
 A stale revision returns `group_revision_conflict` without writing. Inspect the
 current document, reconcile the changes, and retry with its revision. Without
 `--revision`, the command reads the current revision and checks it when saving.
-All group commands complete without prompts, including redirected human output.
+Every group command except delete and prune completes without prompts, including
+redirected human output.
 `group list` shows concise metadata; `group show` includes the full context.
 
 Use meaningful Markdown headings for long documents. Mermaid fenced diagrams

@@ -84,7 +84,7 @@ pl --json start-next --group "parser-rollout"
 pl --json show foo-12
 ```
 
-Use group commands only to inspect or manage a group independently. Read `pl group --help`; use `--json` or `--pretty` before the command for machine output. All group commands are non-interactive. Replace 7 below with the returned group ID and use the revision you observed for each edit or rename:
+Use group commands only to inspect or manage a group independently. Read `pl group --help`; use `--json` or `--pretty` before the command for machine output. Group commands are non-interactive; delete and prune additionally require `--dry-run` or `--yes`. Replace 7 below with the returned group ID and use the revision you observed for each edit, rename, or delete:
 
 ```text
 pl --json group create parser-rollout --context-file context.md
@@ -93,12 +93,16 @@ pl --json group show 7
 pl --json group edit 7 --context-file context.md --revision 1
 pl --json group edit 7 --clear-context --revision 2
 pl --json group rename 7 parser-v2 --revision 3
+pl --json group delete 7 --revision 4 --yes
+pl --json group prune --dry-run
 pl --json --project foo group show 7
 ```
 
 Creation without a context option makes an empty document; an existing exact name is rejected. `group list` omits documents; `group show` returns the full source. Editing requires an explicit context option: `--context TEXT`, `--context-file PATH`, or `--clear-context`. `--context ''` or an empty file also clears it. Context is literal UTF-8 Markdown, at most 1 MiB. For multiline content prefer `--context-file context.md`; `--context-file -` explicitly reads stdin. Use literal shell quoting as described below to preserve source, fences, and newlines.
 
 `--revision N` protects a previously read revision. On `group_revision_conflict`, inspect the group, reconcile the change, and retry with its current revision. Omitting the flag reads the current revision and still checks for concurrent writes. Rename preserves identity, context, and membership, rejects collisions, and never merges groups. Old-name filters remain literal; they are not redirects.
+
+Delete and prune permanently remove a group and its context, and only succeed for groups no pellet belongs to, including closed pellets not yet purged. `group_not_empty` reports member counts by status. Delete or prune only when the user asks; never ungroup or purge pellets just to make a deletion succeed.
 
 ## Write clear Markdown
 

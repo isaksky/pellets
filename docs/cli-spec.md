@@ -152,6 +152,8 @@ pl --json [--project CODE] group show GROUP_ID
 pl --json [--project CODE] group edit GROUP_ID
     (--context TEXT | --context-file PATH | --clear-context) [--revision N]
 pl --json [--project CODE] group rename GROUP_ID NEW_NAME [--revision N]
+pl --json [--project CODE] group delete GROUP_ID [--revision N] (--dry-run | --yes)
+pl --json [--project CODE] group prune (--dry-run | --yes)
 ```
 
 Every operation selects the current logical project unless global `--project`
@@ -200,11 +202,46 @@ merges groups. Renaming to the current name succeeds without incrementing
 the revision after checking it. Context saves and name changes increment the
 revision. A missing or foreign-project ID returns `group_not_found` (exit 3).
 
-All commands run directly without choices, confirmations, or implicit stdin
-reads. Human-readable output is the default, including when redirected.
-Global `--json`/`--pretty` select the standard non-interactive JSON v1 envelope;
-successes use stdout, errors use stderr with empty stdout. Command names are
-`group create`, `group list`, `group show`, `group edit`, and `group rename`.
+`delete` permanently removes one group and its context. It only succeeds when no
+pellet belongs to the group in any status, including closed pellets not yet
+purged; otherwise it returns `group_not_empty` (exit 4) with `group_id`, `name`,
+`member_count`, and per-status `members` counts, and changes nothing. Move or
+ungroup members with `pl edit` and purge closed members first; delete never
+ungroups pellets itself, so closed records and checkpoint scope stay untouched.
+`--revision N` binds the deletion to a previously read revision exactly as for
+edit/rename, including the `group_revision_conflict` details. `--dry-run` runs
+every check, including emptiness, without deleting. The success result is
+`{"dry_run": BOOL, "group": GROUP}`, where `GROUP` is the complete single-group
+record as it was before deletion.
+
+`prune` permanently removes every group in the selected project that no pellet
+belongs to, in any status, together with its context. The success result is
+`{"dry_run": BOOL, "count": N, "groups": [...]}`; each entry has `id`,
+`project_id`, `name`, `revision`, and `context_bytes`, sorted like `list`. An
+empty selection is a successful `count: 0`. Typical cleanup is
+`pl purge --project CODE --closed-before DATE` followed by `pl group prune`.
+
+Deleted group IDs are never reused. Deletion leaves checkpoint target snapshots
+and request receipts, which capture names rather than identities, unchanged. A
+later `pl add`/`pl edit --group NAME` using a deleted name creates a new group
+with a new ID and empty context, as for any unknown name.
+
+Only `delete` and `prune` ask for confirmation. In default human mode with
+terminal stdin and stdout, and without `--dry-run` or `--yes`, they first run
+every check, show what would be removed (delete previews the start of the
+context), and ask `[y/N]`. Answering no, EOF, or interruption cancels without a
+write. A confirmed prune deletes only if the selection still matches the
+preview by ID and revision, otherwise returning `confirmation_changed` (exit 4);
+a confirmed delete is bound to the previewed revision. Without a terminal, and
+always in JSON modes, they require exactly one of `--dry-run` or `--yes` and
+otherwise return `confirmation_required` before any discovery or write.
+
+All other group commands run directly without choices, confirmations, or
+implicit stdin reads. Human-readable output is the default, including when
+redirected. Global `--json`/`--pretty` select the standard non-interactive JSON
+v1 envelope; successes use stdout, errors use stderr with empty stdout. Command
+names are `group create`, `group list`, `group show`, `group edit`,
+`group rename`, `group delete`, and `group prune`.
 Single-group results include `id`, `project_id`, `name`, `revision`, complete
 `context`, `created_at`, and `updated_at`. Lists contain only `id`, `project_id`,
 `name`, and `revision`, sorted by exact binary name then ID; an empty list is `[]`.

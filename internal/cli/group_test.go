@@ -192,13 +192,17 @@ func TestGroupCLIRejectsInvalidUsageBeforeDiscoveryOrStdin(t *testing.T) {
 		{"group", "create", "x", "--context-file"}, {"group", "create", "x", "--context-file="},
 		{"group", "list", "--context-file", "-"}, {"group", "show", "1", "extra"},
 		{"group", "rename", "1", "x", "--context", "y"},
+		{"group", "delete"}, {"group", "delete", "0", "--yes"}, {"group", "delete", "1", "--dry-run", "--yes"},
+		{"group", "delete", "1", "--yes=true"}, {"group", "delete", "1", "--context", "x"},
+		{"group", "prune", "1"}, {"group", "prune", "--revision", "1"}, {"group", "prune", "--dry-run", "--dry-run"},
+		{"group", "edit", "1", "--context", "x", "--yes"},
 	} {
 		out, err, exit := runTestApp(a, args...)
 		if exit != 2 || out != "" || !json.Valid([]byte(err)) {
 			t.Fatalf("%v: %d %q %q", args, exit, out, err)
 		}
 	}
-	for _, sub := range []string{"create", "list", "show", "edit", "rename"} {
+	for _, sub := range []string{"create", "list", "show", "edit", "rename", "delete", "prune"} {
 		out, err, exit := runRawApp(a, "group", sub, "--help")
 		if exit != 0 || err != "" || !strings.Contains(out, "--context-file -") {
 			t.Fatalf("help: %d %q %q", exit, out, err)
@@ -252,6 +256,24 @@ func TestGroupOutputGolden(t *testing.T) {
 	if err := (output.JSONRenderer{}).Render(&out, "group list", groupListData{newGroupSummary(g)}); err != nil {
 		t.Fatal(err)
 	}
+	empty := storage.Group{ID: 8, ProjectID: 2, Name: "empty", Revision: 1}
+	for _, dry := range []bool{true, false} {
+		deleted := groupDeleteData{DryRun: dry, Group: newGroupData(g)}
+		pruned := newGroupPruneData(dry, []storage.Group{g, empty})
+		for _, renderer := range []output.Renderer{output.JSONRenderer{}, output.HumanRenderer{}} {
+			if err := renderer.Render(&out, "group delete", deleted); err != nil {
+				t.Fatal(err)
+			}
+			if err := renderer.Render(&out, "group prune", pruned); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, renderer := range []output.Renderer{output.JSONRenderer{}, output.HumanRenderer{}} {
+		if err := renderer.Render(&out, "group prune", newGroupPruneData(false, []storage.Group{})); err != nil {
+			t.Fatal(err)
+		}
+	}
 	assertGolden(t, "group.golden", out.String())
 	var narrow bytes.Buffer
 	if err := (output.HumanRenderer{Width: 12}).Render(&narrow, "group show", newGroupData(g)); err != nil {
@@ -259,5 +281,89 @@ func TestGroupOutputGolden(t *testing.T) {
 	}
 	if !strings.Contains(narrow.String(), g.Context) {
 		t.Fatalf("Markdown layout changed on narrow terminal: %q", narrow.String())
+	}
+}
+
+func TestGroupCLIDeleteAndPrune(t *testing.T) {
+	t.Parallel()
+	a, _ := groupTestApp(t)
+	a.stdin = errorReader{}
+	kept := runGroup(t, a, "group", "create", "kept")
+	runPelletCommand(t, a, "add", "member", "--group", "kept")
+	keptID := strconv.FormatInt(kept.ID, 10)
+	for _, args := range [][]string{{"group", "delete", keptID, "--yes"}, {"group", "delete", keptID, "--dry-run"}} {
+		err := runPelletError(t, a, 4, args...)
+		for _, want := range []string{"group_not_empty", `"member_count":1`, `"members":{"open":1}`} {
+			if !strings.Contains(err, want) {
+				t.Fatalf("missing %s: %s", want, err)
+			}
+		}
+	}
+	doomed := runGroup(t, a, "group", "create", "doomed", "--context", "old context")
+	id := strconv.FormatInt(doomed.ID, 10)
+	for _, args := range [][]string{{"group", "delete", id}, {"group", "prune"}} {
+		if err := runPelletError(t, a, 6, args...); !strings.Contains(err, "confirmation_required") {
+			t.Fatal(err)
+		}
+	}
+	err := runPelletError(t, a, 4, "group", "delete", id, "--revision", "2", "--yes")
+	if !strings.Contains(err, "group_revision_conflict") || !strings.Contains(err, `"reload_argv":["pl","--json","group","show","`+id+`"]`) {
+		t.Fatal(err)
+	}
+	var preview struct {
+		Data groupDeleteData `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(runPelletCommand(t, a, "group", "delete", id, "--dry-run")), &preview); err != nil {
+		t.Fatal(err)
+	}
+	if !preview.Data.DryRun || preview.Data.Group.Context != "old context" || runGroup(t, a, "group", "show", id).ID != doomed.ID {
+		t.Fatalf("dry run: %+v", preview)
+	}
+	raw := runPelletCommand(t, a, "group", "delete", id, "--revision", "1", "--yes")
+	if !strings.Contains(raw, `"command":"group delete"`) || !strings.Contains(raw, `"context":"old context"`) || !strings.Contains(raw, `"dry_run":false`) {
+		t.Fatal(raw)
+	}
+	runPelletError(t, a, 3, "group", "show", id)
+
+	// Terminal confirmation previews first; anything but yes cancels.
+	a.isInteractive = func(io.Reader, io.Writer) bool { return true }
+	prompted := runGroup(t, a, "group", "create", "prompted", "--context", strings.Repeat("line\n", 12))
+	promptedID := strconv.FormatInt(prompted.ID, 10)
+	a.stdin = strings.NewReader("n\n")
+	out, errText, exit := runRawApp(a, "group", "delete", promptedID)
+	if exit != 0 || errText != "" || !strings.Contains(out, `Permanently delete group `+promptedID+` "prompted"`) ||
+		!strings.Contains(out, "... 2 more line(s); see pl group show "+promptedID) || !strings.Contains(out, "Cancelled") {
+		t.Fatalf("cancel: %d %q %q", exit, out, errText)
+	}
+	a.stdin = strings.NewReader("y\n")
+	if out, errText, exit = runRawApp(a, "group", "delete", promptedID); exit != 0 || !strings.Contains(out, "Deleted group "+promptedID) {
+		t.Fatalf("confirm: %d %q %q", exit, out, errText)
+	}
+	a.stdin = errorReader{} // A failing check never reaches the prompt.
+	if _, errText, exit = runRawApp(a, "group", "delete", keptID); exit != 4 || !strings.Contains(errText, "group still has member pellets") {
+		t.Fatalf("non-empty prompt: %d %q", exit, errText)
+	}
+
+	runGroup(t, a, "group", "create", "spare one")
+	runGroup(t, a, "group", "create", "spare two", "--context", "notes")
+	a.stdin = strings.NewReader("no\n")
+	out, _, exit = runRawApp(a, "group", "prune")
+	if exit != 0 || !strings.Contains(out, `"spare one"  revision=1  empty context`) || !strings.Contains(out, `"spare two"  revision=1  context=5 bytes`) || strings.Contains(out, `"kept"`) || !strings.Contains(out, "Cancelled") {
+		t.Fatalf("prune cancel: %d %q", exit, out)
+	}
+	a.stdin = strings.NewReader("yes\n")
+	if out, _, exit = runRawApp(a, "group", "prune"); exit != 0 || !strings.Contains(out, "Pruned 2 empty groups.") {
+		t.Fatalf("prune confirm: %d %q", exit, out)
+	}
+	a.stdin = errorReader{}
+	if out, _, exit = runRawApp(a, "group", "prune"); exit != 0 || out != "Pruned 0 empty groups.\n" {
+		t.Fatalf("empty prune: %d %q", exit, out)
+	}
+	if list := runPelletCommand(t, a, "group", "list"); !strings.Contains(list, `"name":"kept"`) || strings.Contains(list, "spare") {
+		t.Fatal(list)
+	}
+	raw = runPelletCommand(t, a, "group", "prune", "--yes")
+	if !strings.Contains(raw, `"command":"group prune","data":{"dry_run":false,"count":0,"groups":[]}`) {
+		t.Fatal(raw)
 	}
 }

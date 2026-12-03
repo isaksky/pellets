@@ -358,6 +358,7 @@ func TestPelletsSkillReferencedCommandAndFlagContract(t *testing.T) {
 		"--review-targets": true, "--maybe-later": true,
 		"--description-file": true,
 		"--context":          true, "--context-file": true, "--clear-context": true, "--revision": true,
+		"--dry-run": true,
 	}
 	for _, flag := range flagPattern.FindAllString(app.PelletsSkillContent(), -1) {
 		if !supportedFlags[flag] {

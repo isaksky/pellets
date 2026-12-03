@@ -476,3 +476,120 @@ func TestGroupImplicitCreatorsConvergeAndRejectForeignMembership(t *testing.T) {
 	_, err = q.UpdatePellet(ctx, f.main, selected[0].Reference, storage.PelletChanges{Group: storage.NullableTextChange{Set: true, Value: &invalid}})
 	assertDomainErrorCode(t, err, "invalid_group_name")
 }
+
+func groupErrorCode(err error) string {
+	if err == nil {
+		return ""
+	}
+	return domain.PublicError(err).Code
+}
+
+func TestGroupDeleteRequiresNoMembersAndCurrentRevision(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f, q, groups := groupFixture(t)
+	name := "retired"
+	member, err := q.CreatePellet(ctx, f.main, storage.NewPellet{Title: "member", Group: &name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := mustGroup(t, groups, f.main.Project, name)
+	if g, err = groups.EditGroupContext(ctx, f.main.Project, g.ID, g.Revision, "gone soon"); err != nil {
+		t.Fatal(err)
+	}
+	assertMembers := func(want map[string]int64) {
+		t.Helper()
+		for _, dry := range []bool{true, false} {
+			_, err := groups.DeleteGroup(ctx, f.main.Project, g.ID, g.Revision, storage.GroupDeleteOptions{DryRun: dry})
+			public := domain.PublicError(err)
+			if public.Code != "group_not_empty" || !reflect.DeepEqual(public.Details["members"], want) || public.Details["name"] != name {
+				t.Fatalf("dry=%v: %#v", dry, public)
+			}
+		}
+	}
+	assertMembers(map[string]int64{"open": 1})
+	transitionReviewTest(t, q, f.main, member, storage.PelletClose)
+	assertMembers(map[string]int64{"closed": 1}) // Closed members still keep the group.
+	if _, err = q.PurgeClosedPellets(ctx, f.main.Project, storage.PelletPurgeOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = groups.DeleteGroup(ctx, f.other.Project, g.ID, g.Revision, storage.GroupDeleteOptions{}); groupErrorCode(err) != "group_not_found" {
+		t.Fatalf("foreign project delete: %v", err)
+	}
+	if _, err = groups.DeleteGroup(ctx, f.main.Project, g.ID, g.Revision-1, storage.GroupDeleteOptions{}); groupErrorCode(err) != "group_revision_conflict" {
+		t.Fatalf("stale delete: %v", err)
+	}
+	preview, err := groups.DeleteGroup(ctx, f.main.Project, g.ID, g.Revision, storage.GroupDeleteOptions{DryRun: true})
+	if err != nil || !reflect.DeepEqual(preview, g) {
+		t.Fatalf("dry run: %+v %v", preview, err)
+	}
+	if still, err := groups.ReadGroup(ctx, f.main.Project, g.ID); err != nil || !reflect.DeepEqual(still, g) {
+		t.Fatalf("dry run deleted: %+v %v", still, err)
+	}
+	deleted, err := groups.DeleteGroup(ctx, f.main.Project, g.ID, g.Revision, storage.GroupDeleteOptions{})
+	if err != nil || !reflect.DeepEqual(deleted, g) {
+		t.Fatalf("delete: %+v %v", deleted, err)
+	}
+	if _, err = groups.ReadGroup(ctx, f.main.Project, g.ID); groupErrorCode(err) != "group_not_found" {
+		t.Fatalf("deleted group readable: %v", err)
+	}
+	// Implicit membership by the old name creates a new identity with no context.
+	if _, err = q.CreatePellet(ctx, f.main, storage.NewPellet{Title: "again", Group: &name}); err != nil {
+		t.Fatal(err)
+	}
+	all, err := groups.ListGroups(ctx, f.main.Project)
+	if err != nil || len(all) != 1 || all[0].ID <= g.ID || all[0].Name != name || all[0].Context != "" {
+		t.Fatalf("recreated: %+v %v", all, err)
+	}
+}
+
+func TestGroupPruneRemovesOnlyGroupsWithoutMembers(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f, q, groups := groupFixture(t)
+	used, closedOnly := "used", "closed only"
+	if _, err := q.CreatePellet(ctx, f.main, storage.NewPellet{Title: "open", Group: &used}); err != nil {
+		t.Fatal(err)
+	}
+	closed, err := q.CreatePellet(ctx, f.main, storage.NewPellet{Title: "closed", Group: &closedOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	transitionReviewTest(t, q, f.main, closed, storage.PelletClose)
+	empty := mustGroup(t, groups, f.main.Project, "b empty")
+	documented, err := groups.CreateGroupWithContext(ctx, f.main.Project, "a documented", "context")
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign := mustGroup(t, groups, f.other.Project, "b empty")
+	want := []storage.Group{documented, empty}
+	plan, err := groups.PruneGroups(ctx, f.main.Project, storage.GroupPruneOptions{DryRun: true})
+	if err != nil || !reflect.DeepEqual(plan, want) {
+		t.Fatalf("plan: %+v %v", plan, err)
+	}
+	// A preview made stale by an edit or a new empty group is not applied.
+	stale := []storage.Group{documented, empty}
+	stale[1].Revision++
+	for _, expected := range [][]storage.Group{stale, {documented}} {
+		if _, err = groups.PruneGroups(ctx, f.main.Project, storage.GroupPruneOptions{Expected: expected}); groupErrorCode(err) != "confirmation_changed" {
+			t.Fatalf("stale prune: %v", err)
+		}
+	}
+	if all, _ := groups.ListGroups(ctx, f.main.Project); len(all) != 4 {
+		t.Fatalf("failed prune deleted: %+v", all)
+	}
+	pruned, err := groups.PruneGroups(ctx, f.main.Project, storage.GroupPruneOptions{Expected: plan})
+	if err != nil || !reflect.DeepEqual(pruned, want) {
+		t.Fatalf("prune: %+v %v", pruned, err)
+	}
+	all, err := groups.ListGroups(ctx, f.main.Project)
+	if err != nil || len(all) != 2 || all[0].Name != closedOnly || all[1].Name != used {
+		t.Fatalf("remaining: %+v %v", all, err)
+	}
+	if got, err := groups.ReadGroup(ctx, f.other.Project, foreign.ID); err != nil || !reflect.DeepEqual(got, foreign) {
+		t.Fatalf("other project pruned: %+v %v", got, err)
+	}
+	if again, err := groups.PruneGroups(ctx, f.main.Project, storage.GroupPruneOptions{}); err != nil || len(again) != 0 || again == nil {
+		t.Fatalf("empty prune: %#v %v", again, err)
+	}
+}

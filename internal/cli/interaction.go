@@ -51,6 +51,10 @@ func validateInteraction(inv Invocation) error {
 		if input.RecoveryWorkspaceID != nil && !input.Yes {
 			return domain.NewError(domain.Confirmation, "confirmation_required", "workspace recovery requires --yes", map[string]any{"workspace_id": *input.RecoveryWorkspaceID})
 		}
+	case groupInput:
+		if (input.Action == "delete" || input.Action == "prune") && !input.DryRun && !input.Yes {
+			return domain.NewError(domain.Confirmation, "confirmation_required", "group "+input.Action+" requires exactly one of --dry-run or --yes", map[string]any{"flags": []string{"--dry-run", "--yes"}})
+		}
 	case memoryInput:
 		if input.Action == "remove" && !input.Yes {
 			return domain.NewError(domain.Confirmation, "confirmation_required", "memory removal requires --yes", map[string]any{"memory_id": input.ID})

@@ -63,5 +63,26 @@ type GroupRepository interface {
 	// CreateGroupWithContext atomically creates a new group and its initial
 	// context. Unlike implicit creation, an existing exact name is a conflict.
 	CreateGroupWithContext(context.Context, Project, string, string) (Group, error)
+	// DeleteGroup permanently removes one group at the observed revision. A
+	// group that any pellet still belongs to, in any status, is never deleted.
+	DeleteGroup(context.Context, Project, int64, int64, GroupDeleteOptions) (Group, error)
+	// PruneGroups permanently removes every group without member pellets.
+	PruneGroups(context.Context, Project, GroupPruneOptions) ([]Group, error)
 	Close() error
+}
+
+// GroupDeleteOptions controls a single group deletion. Confirmation policy
+// belongs to the application/CLI boundary.
+type GroupDeleteOptions struct {
+	// DryRun performs every check, including emptiness, without deleting.
+	DryRun bool
+}
+
+// GroupPruneOptions selects every group with no member pellets of any status.
+type GroupPruneOptions struct {
+	// DryRun returns the selection without deleting it.
+	DryRun bool
+	// Expected binds an interactive approval to the complete previewed set,
+	// compared by ID and revision.
+	Expected []Group
 }

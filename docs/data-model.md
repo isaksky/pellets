@@ -219,7 +219,8 @@ Database triggers materialize a group for every name-based pellet create/edit,
 and check that membership IDs match both project and name.
 Rename uses the stable ID to update that projection. Ungrouped means both
 columns are NULL; no group row represents it. Membership changes, pellet lifecycle
-changes, and purging the last member never delete a group or its context.
+changes, and purging the last member never delete a group or its context; only
+an explicit group delete or prune does.
 
 Migration 21 imported all distinct names from every pellet status and the
 then-existing workspace assignments. It preserved exact name bytes, pellet
@@ -227,7 +228,9 @@ revisions and timestamps. Imported groups start at revision 1 with empty
 context. No group is inferred from a checkpoint capture or request receipt.
 
 The shared `GroupManager`, web application methods, and storage `GroupRepository`
-provide create, list, read by ID, context edit, and rename. Create is idempotent
+provide create, list, read by ID, context edit, and rename. `GroupManager` and
+`GroupRepository` also provide delete and prune, which the browser does not
+expose. Create is idempotent
 by exact project/name, returns existing context unchanged, and permits an empty
 group before any pellet is added. Unique constraints plus the writer transaction
 make concurrent explicit and implicit creators converge. The web group list
@@ -256,6 +259,17 @@ revisions. CLI `next`, `start-next`, `start`, and `show` deliver
 the current group ID, name, revision, and full context automatically with the
 pellet; `list` and `search` intentionally omit documents. Independent group
 inspection and management use `pl --json group` commands.
+
+Delete and prune permanently remove group rows, including context, inside one
+immediate transaction. A group is removable only when no pellet references it
+through `group_record_id`, in any status; delete reports `group_not_empty` with
+per-status member counts rather than ungrouping members, so closed records and
+checkpoint scope are never rewritten. The `ON DELETE RESTRICT` foreign key
+independently enforces this. Delete compares the observed revision like edits;
+a confirmed prune compares the complete previewed ID/revision set and returns
+`confirmation_changed` if it differs. Dry runs take the same lock and checks,
+then roll back. `AUTOINCREMENT` keeps deleted IDs from being reused. Checkpoint
+targets and receipts capture names, not group IDs, and are unaffected.
 
 ### Compatibility with captured names
 
