@@ -78,7 +78,7 @@ var optionHelp = map[string]string{
 	"--approved-only":                "Return only human-approved memory.",
 	"--delete-conflicting-redirects": "Allow deletion of the displayed rename conflicts; requires --yes.",
 	"--scope":                        "repo|personal: install in this repository or your home directory.",
-	"--agent":                        "codex|claude|both: choose which agent receives the skill.",
+	"--agent":                        "codex|claude|antigravity|both|all: choose which agent receives the skill; both is Codex and Claude.",
 	"--force":                        "Allow replacement of different existing skill content after approval.",
 	"--port":                         "PORT: use this exact port; 0 asks the OS for an available port.",
 	"--no-open":                      "Start the server without opening a browser.",

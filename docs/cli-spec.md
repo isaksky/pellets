@@ -571,24 +571,32 @@ pl memory remove
 Install the embedded portable Pellets Agent Skill without discovering or opening a Pellets database.
 
 ```text
-pl skill install [--scope repo|personal] [--agent codex|claude|both]
+pl skill install [--scope repo|personal]
+                 [--agent codex|claude|antigravity|both|all]
                  [--yes] [--dry-run] [--force]
 ```
 
 | Option | Meaning |
 |---|---|
 | `--scope repo|personal` | Select repository or personal installation. |
-| `--agent codex|claude|both` | Select one or both agent destinations. |
+| `--agent codex|claude|antigravity|both|all` | Select one agent's destination, `both` (Codex and Claude, unchanged for existing scripts), or `all` three. |
 | `--yes` | Suppress only the final write confirmation. It does not choose missing values or approve replacement of differing files. |
 | `--dry-run` | Return the complete plan and embedded content without any directory, temporary-file, or target write. No final confirmation is required. |
 | `--force` | Permit replacement of differing regular target files. It never permits a symlink, non-regular target, unsafe parent, or path escape. |
 
 The exact destination matrix is:
 
-| Scope | Codex | Claude |
-|---|---|---|
-| Repository | `<git-root>/.agents/skills/pellets/SKILL.md` | `<git-root>/.claude/skills/pellets/SKILL.md` |
-| Personal | `<home>/.agents/skills/pellets/SKILL.md` | `<home>/.claude/skills/pellets/SKILL.md` |
+| Scope | Codex | Claude | Antigravity |
+|---|---|---|---|
+| Repository | `<git-root>/.agents/skills/pellets/SKILL.md` | `<git-root>/.claude/skills/pellets/SKILL.md` | `<git-root>/.agents/skills/pellets/SKILL.md` |
+| Personal | `<home>/.agents/skills/pellets/SKILL.md` | `<home>/.claude/skills/pellets/SKILL.md` | `<home>/.gemini/config/skills/pellets/SKILL.md` |
+
+Antigravity reads workspace skills from the same `.agents/skills` directory as
+Codex, so a repository install for both agents shares one file. Each selected
+agent still gets its own target entry with that path; the file is preflighted
+and written once, and every entry sharing it reports the same result. The
+personal Antigravity path is the one the Antigravity app, IDE, and CLI all read;
+see the [Antigravity skill guidance](https://antigravity.google/docs/skills).
 
 `<git-root>` is Git's resolved current worktree root, including linked-worktree semantics. `<home>` comes from the operating system's user-home API. A personal selection never substitutes a repository-relative location. Repository installation creates ordinary untracked files the user may choose to commit. The command never edits `.gitignore`, Git local exclude, the index, commits, `AGENTS.md`, `CLAUDE.md`, settings, or `.pellets` data.
 
@@ -618,7 +626,9 @@ The agent prompt is:
 Choose agent target:
   1) Codex
   2) Claude
-  3) Both
+  3) Both (Codex and Claude)
+  4) Antigravity
+  5) All
   0) Cancel
 Agent:
 ```
@@ -634,7 +644,7 @@ Normal JSON results use `command: "skill install"`:
 
 Overall `status` is `installed` when any target was installed or replaced and `idempotent` when every target already matched. Per-target results are `installed`, `replaced`, or `idempotent`. Dry-run uses overall `dry_run`, includes `content`, and reports `would_install`, `would_replace` when `--force` is present, `would_conflict` for an unforced differing file, or `idempotent` per target.
 
-Before any multi-target write, every destination, existing parent, file type, permission, and content state is preflighted. A target or descendant parent symlink, non-regular target, non-directory parent, path escape, or unusable parent returns `skill_target_unsafe` with exit 4 even under `--force`. Files are replaced atomically. If a later target write fails, `skill_install_failed` reports whether rollback completed; the invocation restores replaced bytes/modes and removes only files and empty directories it created, so `both` never intentionally leaves one agent updated and the other stale.
+Before any multi-target write, every destination, existing parent, file type, permission, and content state is preflighted. A target or descendant parent symlink, non-regular target, non-directory parent, path escape, or unusable parent returns `skill_target_unsafe` with exit 4 even under `--force`. Files are replaced atomically. If a later target write fails, `skill_install_failed` reports whether rollback completed; the invocation restores replaced bytes/modes and removes only files and empty directories it created, so `both` or `all` never intentionally leaves one agent updated and another stale.
 
 The embedded artifact contains only portable instructions and narrow `name: pellets`/`description` frontmatter. Its implicit trigger applies only when a prompt explicitly names the `pl` command or Pellet/Pellets. It explicitly rejects generic task, issue, ticket, queue, backlog, project, project-management, and memory requests that do not name `pl`/Pellets. Explicit skill invocation remains available. See the current official [OpenAI Codex skill guidance](https://developers.openai.com/codex/skills) and [Claude Code skill guidance](https://code.claude.com/docs/en/skills).
 

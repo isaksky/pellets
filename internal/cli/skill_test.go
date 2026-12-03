@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -449,4 +450,69 @@ func splitSkillExample(line string) ([]string, error) {
 	}
 	flush()
 	return arguments, nil
+}
+
+func TestSkillInstallAntigravityAndAllAgents(t *testing.T) {
+	t.Parallel()
+
+	t.Run("wizard installs Antigravity personally", func(t *testing.T) {
+		home := t.TempDir()
+		application := newSkillTestApp(t, home, "", t.TempDir(), strings.NewReader("4\ny\n"), true)
+		var stdout, stderr bytes.Buffer
+		exit := application.Run([]string{"--human", "skill", "install"}, &stdout, &stderr)
+		want := filepath.Join(home, ".gemini", "config", "skills", "pellets", "SKILL.md")
+		if exit != 0 || stderr.Len() != 0 || !strings.Contains(stdout.String(), "4) Antigravity") || !strings.Contains(stdout.String(), "Antigravity  installed  "+want) {
+			t.Fatalf("wizard = exit %d stdout %q stderr %q", exit, stdout.String(), stderr.String())
+		}
+		if got, err := os.ReadFile(want); err != nil || string(got) != app.PelletsSkillContent() {
+			t.Fatalf("Antigravity target = %q, %v", got, err)
+		}
+		if entries, err := os.ReadDir(home); err != nil || len(entries) != 1 || entries[0].Name() != ".gemini" {
+			t.Fatalf("home entries = %v, %v", entries, err)
+		}
+	})
+
+	t.Run("all writes the shared workspace file once", func(t *testing.T) {
+		temporary := t.TempDir()
+		home, repository := filepath.Join(temporary, "home"), filepath.Join(temporary, "repository")
+		for _, path := range []string{home, repository} {
+			if err := os.Mkdir(path, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		shared := filepath.Join(repository, ".agents", "skills", "pellets", "SKILL.md")
+		if err := os.MkdirAll(filepath.Dir(shared), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(shared, []byte("older skill\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		application := newSkillTestApp(t, home, repository, repository, errorReader{}, true)
+		var stdout, stderr bytes.Buffer
+		exit := application.Run([]string{"--json", "skill", "install", "--scope", "repo", "--agent", "all", "--force", "--yes"}, &stdout, &stderr)
+		var envelope struct {
+			Data skillInstallData `json:"data"`
+		}
+		if exit != 0 || stderr.Len() != 0 || json.Unmarshal(stdout.Bytes(), &envelope) != nil {
+			t.Fatalf("all = exit %d stdout %q stderr %q", exit, stdout.String(), stderr.String())
+		}
+		want := []app.SkillTargetResult{
+			{Agent: app.SkillAgentCodex, Path: shared, Result: "replaced"},
+			{Agent: app.SkillAgentClaude, Path: filepath.Join(repository, ".claude", "skills", "pellets", "SKILL.md"), Result: "installed"},
+			{Agent: app.SkillAgentAntigravity, Path: shared, Result: "replaced"},
+		}
+		if envelope.Data.Agent != app.SkillAgentAll || !reflect.DeepEqual(envelope.Data.Targets, want) {
+			t.Fatalf("targets = %#v", envelope.Data)
+		}
+		if got, err := os.ReadFile(shared); err != nil || string(got) != app.PelletsSkillContent() {
+			t.Fatalf("shared target = %q, %v", got, err)
+		}
+	})
+
+	application := newSkillTestApp(t, t.TempDir(), "", t.TempDir(), errorReader{}, false)
+	var stdout, stderr bytes.Buffer
+	exit := application.Run([]string{"--json", "skill", "install", "--scope", "personal", "--agent", "gemini"}, &stdout, &stderr)
+	if exit != 2 || !strings.Contains(stderr.String(), `"allowed":["codex","claude","antigravity","both","all"]`) {
+		t.Fatalf("invalid agent = exit %d stderr %q", exit, stderr.String())
+	}
 }

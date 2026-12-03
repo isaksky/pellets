@@ -16,7 +16,7 @@ func SkillCommand(installer app.SkillInstaller) Command {
 		Name:                  "skill",
 		Summary:               "Install the Pellets agent skill.",
 		Subcommands:           []string{"install"},
-		Usage:                 "pl skill install [--scope repo|personal] [--agent codex|claude|both] [--yes] [--dry-run] [--force]",
+		Usage:                 "pl skill install [--scope repo|personal] [--agent codex|claude|antigravity|both|all] [--yes] [--dry-run] [--force]",
 		SkipDatabaseDiscovery: true,
 		Parse:                 parseSkill,
 		Validate: func(globals GlobalOptions, _ any) error {
@@ -90,11 +90,11 @@ func parseSkill(args []string) (any, error) {
 				}
 			} else {
 				input.Agent = app.SkillAgent(value)
-				if input.Agent != app.SkillAgentCodex && input.Agent != app.SkillAgentClaude && input.Agent != app.SkillAgentBoth {
+				if app.SkillAgentMembers(input.Agent) == nil {
 					return nil, domain.NewError(
 						domain.Usage, "invalid_skill_agent",
-						fmt.Sprintf("invalid skill agent %q; expected codex, claude, or both", value),
-						map[string]any{"agent": value, "allowed": []string{"codex", "claude", "both"}},
+						fmt.Sprintf("invalid skill agent %q; expected codex, claude, antigravity, both, or all", value),
+						map[string]any{"agent": value, "allowed": app.SkillAgentChoices},
 					)
 				}
 			}
@@ -312,7 +312,7 @@ func (wizard *skillWizard) chooseScope(environment app.SkillEnvironment) (app.Sk
 func (wizard *skillWizard) chooseAgent() (app.SkillAgent, error) {
 	if _, err := io.WriteString(
 		wizard.writer,
-		"Choose agent target:\n  1) Codex\n  2) Claude\n  3) Both\n  0) Cancel\nAgent: ",
+		"Choose agent target:\n  1) Codex\n  2) Claude\n  3) Both (Codex and Claude)\n  4) Antigravity\n  5) All\n  0) Cancel\nAgent: ",
 	); err != nil {
 		return "", err
 	}
@@ -328,10 +328,14 @@ func (wizard *skillWizard) chooseAgent() (app.SkillAgent, error) {
 			return app.SkillAgentClaude, nil
 		case "3", "both":
 			return app.SkillAgentBoth, nil
+		case "4", "antigravity":
+			return app.SkillAgentAntigravity, nil
+		case "5", "all":
+			return app.SkillAgentAll, nil
 		case "", "0", "cancel", "c", "q", "quit":
 			return "", nil
 		default:
-			if _, err := io.WriteString(wizard.writer, "Enter 1 for Codex, 2 for Claude, 3 for Both, or 0 to cancel: "); err != nil {
+			if _, err := io.WriteString(wizard.writer, "Enter 1 for Codex, 2 for Claude, 3 for Both, 4 for Antigravity, 5 for All, or 0 to cancel: "); err != nil {
 				return "", err
 			}
 		}
@@ -425,6 +429,8 @@ func titleSkillAgent(agent app.SkillAgent) string {
 		return "Codex"
 	case app.SkillAgentClaude:
 		return "Claude"
+	case app.SkillAgentAntigravity:
+		return "Antigravity"
 	default:
 		return string(agent)
 	}

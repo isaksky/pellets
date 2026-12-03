@@ -28,14 +28,49 @@ const (
 	SkillScopePersonal   SkillScope = "personal"
 )
 
-// SkillAgent selects one or both supported portable skill locations.
+// SkillAgent selects one agent's portable skill location, or a named set.
 type SkillAgent string
 
 const (
-	SkillAgentCodex  SkillAgent = "codex"
-	SkillAgentClaude SkillAgent = "claude"
-	SkillAgentBoth   SkillAgent = "both"
+	SkillAgentCodex       SkillAgent = "codex"
+	SkillAgentClaude      SkillAgent = "claude"
+	SkillAgentAntigravity SkillAgent = "antigravity"
+	// SkillAgentBoth is Codex and Claude, kept for existing scripts.
+	SkillAgentBoth SkillAgent = "both"
+	// SkillAgentAll is every supported agent.
+	SkillAgentAll SkillAgent = "all"
 )
+
+// SkillAgentChoices lists every accepted --agent value in help order.
+var SkillAgentChoices = []string{"codex", "claude", "antigravity", "both", "all"}
+
+// SkillAgentMembers expands a selection into individual agents in install
+// order, or returns nil for an unsupported value.
+func SkillAgentMembers(agent SkillAgent) []SkillAgent {
+	switch agent {
+	case SkillAgentCodex, SkillAgentClaude, SkillAgentAntigravity:
+		return []SkillAgent{agent}
+	case SkillAgentBoth:
+		return []SkillAgent{SkillAgentCodex, SkillAgentClaude}
+	case SkillAgentAll:
+		return []SkillAgent{SkillAgentCodex, SkillAgentClaude, SkillAgentAntigravity}
+	}
+	return nil
+}
+
+// skillTargetPath is one agent's SKILL.md location below the scope root.
+// Antigravity reads workspace skills from .agents/skills, the same file Codex
+// uses, and personal skills from ~/.gemini/config/skills.
+func skillTargetPath(root string, scope SkillScope, agent SkillAgent) string {
+	directory := filepath.Join(root, ".agents", "skills")
+	switch {
+	case agent == SkillAgentClaude:
+		directory = filepath.Join(root, ".claude", "skills")
+	case agent == SkillAgentAntigravity && scope == SkillScopePersonal:
+		directory = filepath.Join(root, ".gemini", "config", "skills")
+	}
+	return filepath.Join(directory, "pellets", "SKILL.md")
+}
 
 // SkillEnvironment contains the platform- and Git-discovered roots used by
 // the interactive command and deterministic planner.
@@ -151,7 +186,8 @@ func (installer SkillInstaller) Plan(environment SkillEnvironment, scope SkillSc
 	if scope != SkillScopeRepository && scope != SkillScopePersonal {
 		return SkillPlan{}, invalidSkillScope(string(scope))
 	}
-	if agent != SkillAgentCodex && agent != SkillAgentClaude && agent != SkillAgentBoth {
+	members := SkillAgentMembers(agent)
+	if members == nil {
 		return SkillPlan{}, invalidSkillAgent(string(agent))
 	}
 
@@ -177,17 +213,10 @@ func (installer SkillInstaller) Plan(environment SkillEnvironment, scope SkillSc
 		Scope: scope, Agent: agent, Root: root, RepositoryRoot: repositoryRoot,
 		Content: PelletsSkillContent(),
 	}
-	if agent == SkillAgentCodex || agent == SkillAgentBoth {
-		plan.Targets = append(plan.Targets, SkillTargetPlan{
-			Agent: SkillAgentCodex,
-			Path:  filepath.Join(root, ".agents", "skills", "pellets", "SKILL.md"),
-		})
-	}
-	if agent == SkillAgentClaude || agent == SkillAgentBoth {
-		plan.Targets = append(plan.Targets, SkillTargetPlan{
-			Agent: SkillAgentClaude,
-			Path:  filepath.Join(root, ".claude", "skills", "pellets", "SKILL.md"),
-		})
+	// Agents that share a file each get a target so every agent reports its
+	// destination; Apply writes a shared path once.
+	for _, member := range members {
+		plan.Targets = append(plan.Targets, SkillTargetPlan{Agent: member, Path: skillTargetPath(root, scope, member)})
 	}
 
 	for index := range plan.Targets {
@@ -255,8 +284,14 @@ func (installer SkillInstaller) Apply(plan SkillPlan, allowReplacement bool) (Sk
 	if writer == nil {
 		writer = atomicWriteSkillFile
 	}
+	completed := make(map[string]string, len(refreshed.Targets))
 	for _, target := range refreshed.Targets {
 		result := SkillTargetResult{Agent: target.Agent, Path: target.Path}
+		if earlier, ok := completed[target.Path]; ok {
+			result.Result = earlier
+			results = append(results, result)
+			continue
+		}
 		currentState, original, mode, inspectErr := inspectSkillTarget(refreshed.Root, target.Path, []byte(refreshed.Content))
 		if inspectErr != nil {
 			return SkillApplyResult{}, rollbackSkillInstallation(applied, createdDirectories, writer, target.Path, inspectErr)
@@ -266,6 +301,7 @@ func (installer SkillInstaller) Apply(plan SkillPlan, allowReplacement bool) (Sk
 		}
 		if currentState == "identical" {
 			result.Result = "idempotent"
+			completed[target.Path] = result.Result
 			results = append(results, result)
 			continue
 		}
@@ -302,6 +338,7 @@ func (installer SkillInstaller) Apply(plan SkillPlan, allowReplacement bool) (Sk
 		} else {
 			result.Result = "installed"
 		}
+		completed[target.Path] = result.Result
 		results = append(results, result)
 	}
 
@@ -569,8 +606,8 @@ func invalidSkillAgent(value string) error {
 	return domain.NewError(
 		domain.Usage,
 		"invalid_skill_agent",
-		fmt.Sprintf("invalid skill agent %q; expected codex, claude, or both", value),
-		map[string]any{"agent": value, "allowed": []string{"codex", "claude", "both"}},
+		fmt.Sprintf("invalid skill agent %q; expected codex, claude, antigravity, both, or all", value),
+		map[string]any{"agent": value, "allowed": SkillAgentChoices},
 	)
 }
 

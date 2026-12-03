@@ -125,6 +125,11 @@ func TestSkillInstallerPlanCoversExactScopeAgentMatrix(t *testing.T) {
 		{SkillScopePersonal, SkillAgentCodex, home, []string{".agents/skills/pellets/SKILL.md"}},
 		{SkillScopePersonal, SkillAgentClaude, home, []string{".claude/skills/pellets/SKILL.md"}},
 		{SkillScopePersonal, SkillAgentBoth, home, []string{".agents/skills/pellets/SKILL.md", ".claude/skills/pellets/SKILL.md"}},
+		// Antigravity shares Codex's workspace file but has its own personal one.
+		{SkillScopeRepository, SkillAgentAntigravity, repository, []string{".agents/skills/pellets/SKILL.md"}},
+		{SkillScopeRepository, SkillAgentAll, repository, []string{".agents/skills/pellets/SKILL.md", ".claude/skills/pellets/SKILL.md", ".agents/skills/pellets/SKILL.md"}},
+		{SkillScopePersonal, SkillAgentAntigravity, home, []string{".gemini/config/skills/pellets/SKILL.md"}},
+		{SkillScopePersonal, SkillAgentAll, home, []string{".agents/skills/pellets/SKILL.md", ".claude/skills/pellets/SKILL.md", ".gemini/config/skills/pellets/SKILL.md"}},
 	}
 	for _, test := range tests {
 		test := test
@@ -222,7 +227,7 @@ func TestSkillInstallerRealFilesystemFullScopeAgentMatrix(t *testing.T) {
 	t.Parallel()
 
 	for _, scope := range []SkillScope{SkillScopeRepository, SkillScopePersonal} {
-		for _, agent := range []SkillAgent{SkillAgentCodex, SkillAgentClaude, SkillAgentBoth} {
+		for _, agent := range []SkillAgent{SkillAgentCodex, SkillAgentClaude, SkillAgentAntigravity, SkillAgentBoth, SkillAgentAll} {
 			scope, agent := scope, agent
 			t.Run(string(scope)+"/"+string(agent), func(t *testing.T) {
 				t.Parallel()
@@ -256,12 +261,23 @@ func TestSkillInstallerRealFilesystemFullScopeAgentMatrix(t *testing.T) {
 				if err != nil || result.Status != "installed" {
 					t.Fatalf("Apply = (%#v, %v)", result, err)
 				}
-				wantTargets := 1
-				if agent == SkillAgentBoth {
-					wantTargets = 2
+				members := SkillAgentMembers(agent)
+				if len(result.Targets) != len(members) {
+					t.Fatalf("targets = %#v, want %v", result.Targets, members)
 				}
-				if len(result.Targets) != wantTargets {
-					t.Fatalf("targets = %#v, want %d", result.Targets, wantTargets)
+				for index, target := range result.Targets {
+					// A file shared by several agents is written once and
+					// reported for each of them.
+					if target.Agent != members[index] || target.Result != "installed" {
+						t.Errorf("target %d = %#v, want installed for %s", index, target, members[index])
+					}
+				}
+				again, err := (SkillInstaller{}).Plan(SkillEnvironment{HomeRoot: home, RepositoryRoot: repository}, scope, agent)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if rerun, err := (SkillInstaller{}).Apply(again, false); err != nil || rerun.Status != "idempotent" {
+					t.Fatalf("rerun = (%#v, %v)", rerun, err)
 				}
 				for _, target := range result.Targets {
 					content, err := os.ReadFile(target.Path)

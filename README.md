@@ -548,20 +548,23 @@ piped text is never consumed as an answer.
 
 ## Install the Pellets agent skill
 
-Install the focused, instruction-only `pellets` skill for Codex, Claude, or
-both:
+Install the focused, instruction-only `pellets` skill for Codex, Claude,
+Antigravity, Codex and Claude (`both`), or all three (`all`):
 
 ```text
 pl skill install
 pl --json skill install --scope repo --agent both --yes
 pl skill install --scope personal --agent codex --dry-run
+pl --json skill install --scope personal --agent antigravity --yes
 ```
 
-Repository scope writes `.agents/skills/pellets/SKILL.md` for Codex and/or
-`.claude/skills/pellets/SKILL.md` for Claude beneath the current Git worktree.
-These are ordinary untracked files until the user chooses to commit them; `pl`
-never changes the Git index or ignore files. Personal scope writes the same
-instructions beneath the operating-system home directory.
+Repository scope writes `.agents/skills/pellets/SKILL.md` for Codex and
+Antigravity, which share that file, and `.claude/skills/pellets/SKILL.md` for
+Claude beneath the current Git worktree. These are ordinary untracked files
+until the user chooses to commit them; `pl` never changes the Git index or
+ignore files. Personal scope writes the same instructions beneath the
+operating-system home directory, using `~/.gemini/config/skills/pellets/SKILL.md`
+for Antigravity.
 
 The default wizard uses terminal stdin and stdout and collects missing choices.
 Explicit `--json` mode never prompts and requires `--scope`, `--agent`,
