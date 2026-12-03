@@ -8,10 +8,10 @@ class Pl < Formula
 
   if Hardware::CPU.arm?
     url "https://github.com/isaksky/pellets/releases/download/v0.7.0/pellets_0.7.0_darwin_arm64.tar.gz"
-    sha256 "776e475b275eeced2bd5331f8bad5a95e86bfc99c66455176808297c3d8bc6c8"
+    sha256 "4e1f37d9fdca46838c6a52ade7d0243f6207e3e85013e6aba0ec2ecdf6d4422f"
   else
     url "https://github.com/isaksky/pellets/releases/download/v0.7.0/pellets_0.7.0_darwin_amd64.tar.gz"
-    sha256 "bea1e7c470d5b26a848c46c5629300f37add8aaea94ff44c389e6890ebaf3f0b"
+    sha256 "6c03b95bc3bf352866d2c9c8ddd53e76eebec118b7966e47e3a8324e036955fa"
   end
 
   def install

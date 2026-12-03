@@ -5,7 +5,7 @@
     "architecture": {
         "64bit": {
             "url": "https://github.com/isaksky/pellets/releases/download/v0.7.0/pellets_0.7.0_windows_amd64.zip",
-            "hash": "67d94ea719ff2759f294fd827dbd8d84633c7d730f1ec3783cd43874d3e6b1aa"
+            "hash": "0b3d2b68fb2cb688a5f687f6619c96968767e637d7b00f0b4f7ef11ea62f0786"
         }
     },
     "bin": "pl.exe"
