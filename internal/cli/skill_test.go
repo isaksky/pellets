@@ -310,6 +310,7 @@ func TestPelletsSkillReferencedCommandAndFlagContract(t *testing.T) {
 		ReleaseCommand(app.PelletManager{}), CloseCommand(app.PelletManager{}),
 		DeferCommand(app.PelletManager{}), ReopenCommand(app.PelletManager{}),
 		MemoryCommand(app.MemoryManager{}), ProjectCommand(app.ProjectManager{}),
+		ExportCommand(app.TransferManager{}), ImportCommand(app.TransferManager{}),
 		ServerCommand(func(context.Context, Invocation, ServerOptions, io.Writer, io.Writer) error { return nil }),
 	}
 	application := NewWithCommands("test", commands...)
@@ -360,6 +361,9 @@ func TestPelletsSkillReferencedCommandAndFlagContract(t *testing.T) {
 		"--description-file": true,
 		"--context":          true, "--context-file": true, "--clear-context": true, "--revision": true,
 		"--dry-run": true,
+		"--all":     true, "--pellet": true, "--include-targets": true,
+		"--apply": true, "--preserve-numbers": true, "--rename-group": true, "--use-group": true,
+		"--map-ref": true, "--literal": true, "--literal-refs": true, "--keep-unmapped": true, "--copy-again": true,
 	}
 	for _, flag := range flagPattern.FindAllString(app.PelletsSkillContent(), -1) {
 		if !supportedFlags[flag] {
@@ -375,6 +379,11 @@ func TestPelletsSkillReferencedCommandAndFlagContract(t *testing.T) {
 		{"--project", "foo", "project", "show"},
 		{"--project", "foo", "project", "rename", "bar", "--delete-conflicting-redirects", "--yes"},
 		{"server", "--port", "0", "--no-open"},
+		{"export", "queue.sqlite", "--all", "--dry-run"},
+		{"export", "review.sqlite", "--pellet", "api-10", "--include-targets"},
+		{"import", "queue.sqlite", "--preserve-numbers", "--keep-unmapped", "--apply", "imp_tok"},
+		{"import", "parser.sqlite", "--use-group", "parser", "parser", "--literal", "m_1", "--copy-again"},
+		{"import", "parser.sqlite", "--literal-refs", "--keep-unmapped"},
 	} {
 		if _, err := application.parse(args); err != nil {
 			t.Errorf("implemented global parser rejected referenced flag invocation %v: %v", args, err)

@@ -2,7 +2,7 @@
 -- review targets, and safe import of removed review checkpoints.
 
 CREATE TABLE transfer_import_receipts (
-    receipt_id   INTEGER PRIMARY KEY AUTOINCREMENT,
+    receipt_id   INTEGER PRIMARY KEY,
     project_id   INTEGER NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE,
     export_uuid  TEXT    NOT NULL CHECK (length(export_uuid) = 36),
     file_digest  TEXT    NOT NULL CHECK (length(file_digest) = 64),
