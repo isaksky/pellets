@@ -590,12 +590,13 @@ pl [--project CODE] export FILE (--all | --group NAME ... | --pellet ID ...)
 
 ### `pl import`
 
-Validate a portable SQLite transfer file and preview importing its groups,
-pellets, and review checkpoints into an initialized destination project without
-writing to the destination database.
+Validate a portable SQLite transfer file, preview importing its groups,
+pellets, and review checkpoints into an initialized destination project, or
+atomically apply a previously previewed plan.
 
 ```text
 pl [--project CODE] import FILE
+    [--apply TOKEN]
     [--preserve-numbers]
     [--rename-group SOURCE NEW ...]
     [--use-group SOURCE EXISTING ...]
@@ -675,25 +676,71 @@ pl [--project CODE] import FILE
     only) or acknowledged with `--keep-unmapped`. Protected and literal matches
     of omitted references cannot be rewritten by `--map-ref` and require
     `--keep-unmapped` to acknowledge.
-  - `--copy-again` records intent to plan a fresh copy of a previously imported
-    transfer file and is bound into the plan token.
-- **Queue, lifecycle, checkpoints, and apply token:**
-  - `in_progress` pellets are planned as `open` with workspace ownership cleared;
-    active pellets append to the queue tail in source `active_rank` order;
-    `closed`, `maybe_later`, and removed review states are preserved; review
-    checkpoint scopes remap target numbers and `selected_reference` and
-    recompute readiness. Checkpoints with purged/missing targets
-    (`target_missing = 1`) are currently rejected
-    (`missing_review_targets_unsupported`, exit 4) with the affected checkpoint
-    IDs until missing-target snapshot storage is supported.
-  - Preview emits the standard `--json` envelope and readable human output with
-    destination summary, counts, ID map, group resolutions, queue and lifecycle
-    changes, review checkpoints, text diffs, match locations, warnings, and
-    conflicts. Only an applicable plan (zero conflicts) emits a deterministic
-    `plan_token` bound to the file digest, destination database and project
-    identity, resolved options, deterministic plan (including queue planning
-    state), affected group revisions, and referenced destination rows, excluding
-    wall-clock time.
+  - `--copy-again` authorizes planning and applying a fresh copy of a transfer
+    file whose `export_uuid` has already been committed into the selected
+    destination project, and is bound into the plan token. Without
+    `--copy-again`, previewing an already-imported transfer reports an
+    `already_imported` conflict (withholding `plan_token`) and applying with a
+    new token fails with `import_already_applied` (exit 4).
+- **Queue, lifecycle, checkpoints, missing targets, and apply token:**
+  - `in_progress` pellets are imported as `open` with workspace ownership
+    cleared; active pellets append to the queue tail in source `active_rank`
+    order (compacting/rebalancing existing active priorities while preserving
+    relative order whenever tail headroom is exhausted); `closed` and
+    `maybe_later` states and portable metadata (`created_at`, `external_id`,
+    `model`, `reasoning_effort`, `completed_at`) are preserved; `updated_at` is
+    set to the later of source `updated_at` and import time; local
+    `implementation_revision` starts at `1`.
+  - Removed review checkpoints preserve removal state (`maybe_later`,
+    `checkpoint.removed = true`) without prior scope history or source undo
+    positions, and restore at the destination queue tail.
+  - Review checkpoint scopes remap target numbers and `selected_reference`,
+    rewrite snapshot titles and descriptions through the same single-pass map,
+    and recompute readiness. Purged missing targets (`target_missing = 1`)
+    reserve one unused number per distinct missing target in the same allocation
+    pass (or keep their purged gap under `--preserve-numbers`), are listed
+    separately in `reservations`, never create live pellets, and remain
+    `target_missing` for readiness.
+  - Preview emits the standard `--json` envelope (`mode: "preview"`) and
+    readable human output with destination summary, counts, ID map,
+    reservations, group resolutions, queue and lifecycle changes, review
+    checkpoints, text diffs, match locations, warnings, and conflicts. Only an
+    applicable plan (zero conflicts) emits a deterministic `plan_token` bound to
+    the file digest, destination database and project identity, prior import
+    count for that export UUID, resolved options, deterministic plan (including
+    queue planning state), affected group revisions, and referenced destination
+    rows, excluding wall-clock time.
+- **Atomic apply (`--apply TOKEN`) and safe retries:**
+  - `--apply TOKEN` requires an initialized, registered destination project and
+    never bootstraps a new database or workspace. It reads one validated private
+    snapshot of `FILE` (identical bytes and digest), opens a SQLite write
+    transaction (`BEGIN IMMEDIATE`), and checks destination import receipts
+    before writing:
+    - If `export_uuid` was already committed to the destination project with a
+      different SHA-256 digest, both preview and apply fail with
+      `import_uuid_digest_mismatch` (exit 4).
+    - If `TOKEN` matches a previously committed receipt for the same destination
+      project, `export_uuid`, digest, and normalized options, apply returns the
+      original committed receipt (`mode: "apply"`, `applied: true`,
+      `replayed: true`) with the original ID map and reservations without
+      inserting duplicate records—even if destination state changed afterward or
+      two invocations raced concurrently. Reusing a committed token with
+      different options or a different export fails with `import_token_mismatch`
+      (exit 4).
+    - Otherwise, apply rebuilds the deterministic plan under `BEGIN IMMEDIATE`
+      and verifies `applicable == true` and `plan_token == TOKEN`. Any change in
+      destination state, group revision, queue, referenced rows, or options
+      rejects the apply with `stale_import_plan` (exit 4) and asks for a new
+      preview without writing.
+  - On token match, apply commits the advanced `next_pellet_number`, missing
+    target reservations, new/renamed groups (revision 1), queue rebalance if
+    needed, pellets, `pellets_fts` index rows, `review_checkpoint_targets`,
+    `review_checkpoint_removals`, and the durable `transfer_import_receipts` row
+    together in one atomic transaction. Any error rolls back the entire import
+    with zero rows, FTS entries, receipts, or consumed numbers.
+  - The same transfer file can seed multiple distinct destination projects
+    without `--copy-again`; receipts are scoped per destination project. Separate
+    exports receive fresh UUIDs and never synchronize or deduplicate work.
 
 ### `pl purge`
 

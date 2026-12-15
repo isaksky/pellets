@@ -157,6 +157,20 @@ pl --json memory search "parser identifiers" --approved-only
 - Use `--created-by human` only for text actually supplied or authored by a human. `pl --json memory approve` represents explicit human review; never use it to mark agent-created content as human-approved.
 - Treat memory as project knowledge, not task state, history, or a dependency edge.
 
+## Transfer work between projects
+
+- Use `pl --json export` to copy a whole project (`--all`) or an explicit union of `--group NAME` and `--pellet ID` selectors into a new standalone SQLite file without touching the source database or overwriting an existing path. Use `--dry-run` to inspect counts, implicit group context, omitted review targets, and unresolved mentions first; add `--include-targets` when a selected review checkpoint needs omitted surviving targets.
+- Use `pl --json import FILE` against an already-initialized destination project (never rely on import to initialize a new database or workspace). Always preview without `--apply` first to inspect the ID map, group resolutions, text diffs, warnings, and conflicts:
+
+```text
+pl --json export parser.sqlite --group parser --pellet api-51
+pl --json import parser.sqlite --rename-group parser parser-v2 --map-ref api-8 core-12
+pl --json import parser.sqlite --rename-group parser parser-v2 --map-ref api-8 core-12 --apply "$TOKEN"
+```
+
+- Resolve conflicts explicitly before applying: `--rename-group SOURCE NEW` or `--use-group SOURCE EXISTING` for group name collisions; `--map-ref OLD EXISTING` or `--keep-unmapped` for omitted source references; `--literal MATCH_ID` or `--literal-refs` when free-text mentions should stay unchanged; `--preserve-numbers` only for a whole-project file on an empty destination project.
+- Supply the exact `plan_token` returned by preview with `--apply TOKEN` and the same options. On `stale_import_plan`, refresh the preview and review changes before retrying. On a lost response, safely retry the exact same `--apply TOKEN` command to receive the original committed receipt (`replayed: true`) without duplicating work. Never tamper with a committed transfer file under the same export UUID; use `--copy-again` only when intentionally importing a fresh duplicate copy of the same file into the same project.
+
 ## Preserve the product boundary
 
 - Use the supported CLI for queue and memory changes. Never edit the SQLite database directly unless the user explicitly requests a database repair that the CLI cannot perform. For that exception, back up the database first, constrain the repair to verified affected records in a transaction, preserve unrelated records, and check foreign keys, integrity, and search indexes afterward. Never commit `.pellets` data.

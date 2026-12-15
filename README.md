@@ -522,24 +522,43 @@ Approval records review, not guaranteed truth.
 the local database, is shared by all worktrees of the logical project, never
 affects `next`, and is never created automatically when a pellet closes.
 
-## Export portable SQLite snapshots
+## Export and import portable SQLite snapshots
 
 Export a whole project queue or a combined subset of groups and pellets to a
 standalone, versioned SQLite file without modifying the source database or
-overwriting existing files:
+overwriting existing files, then preview and atomically apply it into an
+initialized destination project:
 
 ```text
+# In the source repository
 pl export queue.sqlite --all
 pl export parser.sqlite --group parser --pellet api-51 --dry-run
 pl --project api export review.sqlite --pellet api-10 --include-targets
+
+# In an initialized destination repository
+pl import parser.sqlite
+pl import parser.sqlite --rename-group parser parser-v2 --map-ref api-8 core-12
+pl import parser.sqlite --rename-group parser parser-v2 --map-ref api-8 core-12 --apply "$TOKEN"
+pl --project core import queue.sqlite --preserve-numbers --apply "$TOKEN"
 ```
 
-`--dry-run` inspects the selection without writing a file, reporting status and
-kind counts, group context sizes, implicit private group context, omitted
-surviving review targets, and unresolved pellet mentions. See
-[CLI specification](docs/cli-spec.md#pl-export) and
+`pl export --dry-run` inspects the selection without writing a file, reporting
+status and kind counts, group context sizes, implicit private group context,
+omitted surviving review targets, and unresolved pellet mentions.
+
+`pl import FILE` performs a strictly read-only preview and emits a deterministic
+`plan_token` only when no conflicts remain (resolving group collisions with
+`--rename-group` / `--use-group`, omitted source references with `--map-ref` /
+`--keep-unmapped`, or literal exceptions with `--literal` / `--literal-refs`).
+Passing `--apply "$TOKEN"` revalidates the full plan under a SQLite write
+transaction, rejects stale plans, and commits allocations, missing-target
+reservations, groups, pellets, search index rows, checkpoint scopes, and a
+durable replay receipt atomically. Retrying a committed token safely replays the
+original receipt without duplicating work; intentional repeat copies of the same
+file into the same project require `--copy-again`. See
+[CLI specification](docs/cli-spec.md#pl-import) and
 [Portable SQLite transfer format](docs/data-model.md#portable-sqlite-transfer-format)
-for the exact format and validation rules.
+for the complete contract.
 
 ## Purge safely
 

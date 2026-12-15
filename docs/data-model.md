@@ -810,3 +810,34 @@ Transfer readers treat every input file as untrusted data:
   targets present as ordinary pellets, missing targets absent from `pellets`,
   and `next_pellet_number` strictly greater than every pellet and target number
   in whole-project (`all`) exports.
+
+### Live import receipts and missing-target reservations (schema v29)
+
+Live Pellets databases store two additional `STRICT` tables for atomic transfer
+imports:
+
+- **`transfer_import_receipts`**: keyed per destination project
+  (`UNIQUE (project_id, plan_token)`), recording `export_uuid`, `file_digest`,
+  `plan_token`, `copy_again`, canonical `options_json`, complete `receipt_json`,
+  and `imported_at`. Triggers make committed receipts immutable and forbid
+  storing a different `file_digest` under an already-committed
+  `(project_id, export_uuid)`. Retrying a committed `plan_token` with matching
+  file identity and options returns the original receipt without inserting
+  again; importing the same `export_uuid` again into the same project requires
+  an explicit `--copy-again` preview and new token.
+- **`transfer_reserved_target_numbers`**: keyed by `(project_id, number)`,
+  recording unused numbers reserved for imported purged review targets. Triggers
+  forbid mutating reservations, forbid reserving a live pellet number or any
+  number `>= projects.next_pellet_number`, and forbid inserting or updating a
+  live `pellets` row to occupy a reserved number. `review_checkpoint_target_kind`
+  permits inserting `review_checkpoint_targets` only for live ordinary targets
+  or explicitly reserved missing target numbers in the same project, so normal
+  checkpoint creation continues to require live ordinary targets while imported
+  purged targets remain `target_missing` in `review_checkpoint_readiness`.
+- **`review_checkpoint_removal_kind`**: continues to require an open, unowned
+  checkpoint for live removals, and additionally permits inserting an imported
+  removed review checkpoint (`status = 'maybe_later'`, `workspace_id IS NULL`)
+  only with `previous_number IS NULL`, `next_number IS NULL`, and
+  `original_priority = 9223372036854775807` so imported removed reviews start at
+  `implementation_revision = 1` with no source undo positions and restore at the
+  destination queue tail.
