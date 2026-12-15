@@ -653,7 +653,22 @@ func projectTestApp(current *string, afterPelletOpen ...func(string) error) *App
 			Open: func(ctx context.Context, path string) (storage.TransferExporter, error) {
 				return sqlite.OpenTransferExporter(ctx, path)
 			},
+			OpenImporter: func(ctx context.Context, path string) (storage.TransferImporter, error) {
+				return sqlite.OpenTransferImporter(ctx, path)
+			},
 			WriteFile: sqlite.WriteTransferFile,
+			ReadFile:  sqlite.ReadTransferFile,
+		}),
+		ImportCommand(app.TransferManager{
+			Projects: manager,
+			Open: func(ctx context.Context, path string) (storage.TransferExporter, error) {
+				return sqlite.OpenTransferExporter(ctx, path)
+			},
+			OpenImporter: func(ctx context.Context, path string) (storage.TransferImporter, error) {
+				return sqlite.OpenTransferImporter(ctx, path)
+			},
+			WriteFile: sqlite.WriteTransferFile,
+			ReadFile:  sqlite.ReadTransferFile,
 		}),
 		EditCommand(pelletManager), NextCommand(pelletManager), StartCommand(pelletManager),
 		StartNextCommand(pelletManager), ReleaseCommand(pelletManager), CloseCommand(pelletManager),

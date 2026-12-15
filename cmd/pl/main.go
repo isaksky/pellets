@@ -65,7 +65,11 @@ func main() {
 		Open: func(ctx context.Context, path string) (storage.TransferExporter, error) {
 			return sqlite.OpenTransferExporter(ctx, path)
 		},
+		OpenImporter: func(ctx context.Context, path string) (storage.TransferImporter, error) {
+			return sqlite.OpenTransferImporter(ctx, path)
+		},
 		WriteFile: sqlite.WriteTransferFile,
+		ReadFile:  sqlite.ReadTransferFile,
 	}
 	webRunner := webui.Runner{
 		OpenApplication: func(ctx context.Context, databaseRoot, databasePath, workingDirectory string) (*app.WebApplication, error) {
@@ -111,6 +115,7 @@ func main() {
 		cli.SearchCommand(pelletManager),
 		cli.PurgeCommand(pelletManager),
 		cli.ExportCommand(transferManager),
+		cli.ImportCommand(transferManager),
 		cli.ShowCommand(pelletManager),
 		cli.EditCommand(pelletManager),
 		cli.NextCommand(pelletManager),

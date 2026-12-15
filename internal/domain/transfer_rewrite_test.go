@@ -1,0 +1,179 @@
+package domain
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestScanPelletReferencesForImportProtectionAndCode(t *testing.T) {
+	t.Parallel()
+
+	text := strings.Join([]string{
+		"After svc-42, run `pl show api-51` and `pl export api-7.sqlite --pellet api-7`.",
+		"See [api-7 details](https://example.com/issues/api-7) and [svc-42 doc](docs/svc-42.md).",
+		"Image ![api-7 diagram](images/api-7.png) and ref [api-51][r1].",
+		"[r1]: https://example.com/r/api-51",
+		"URL https://example.com/api-7?x=svc-42#api-51 and <https://example.com/api-7> and git@github.com:org/api-7.git.",
+		"Paths: /tmp/api-7, ./svc-42, docs/api-51.md, api-7/main.go, C:\\work\\api-7\\file.go, api-42.json.",
+		"Punctuation: (api-7), [svc-42], \"api-51\", 'api-7', api-7., api-7, api-7: api-7; api-7! api-7?.",
+		"Invalid/adjacent: api-70, other-api-7, api-7-test, x_api-7, api-7_x, api-0, api-07, API-7, other-7.",
+		"```sh",
+		"pl show api-51",
+		"curl https://example.com/api-7",
+		"cat docs/api-7.md",
+		"```",
+	}, "\n")
+
+	matches := ScanPelletReferencesForImport(text, []string{"api", "svc"})
+
+	type wantMatch struct {
+		token      string
+		protection TextProtectionReason
+		line       int
+	}
+	want := []wantMatch{
+		// Line 1
+		{"svc-42", TextProtectionNone, 1},
+		{"api-51", TextProtectionNone, 1},
+		{"api-7", TextProtectionFilePath, 1}, // api-7.sqlite inside inline code
+		{"api-7", TextProtectionNone, 1},     // --pellet api-7 inside inline code
+		// Line 2
+		{"api-7", TextProtectionNone, 2},                     // link label
+		{"api-7", TextProtectionMarkdownLinkDestination, 2},  // link destination
+		{"svc-42", TextProtectionNone, 2},                    // link label
+		{"svc-42", TextProtectionMarkdownLinkDestination, 2}, // link destination
+		// Line 3
+		{"api-7", TextProtectionNone, 3},                    // image alt
+		{"api-7", TextProtectionMarkdownLinkDestination, 3}, // image destination
+		{"api-51", TextProtectionNone, 3},                   // ref link label
+		// Line 4
+		{"api-51", TextProtectionMarkdownLinkDestination, 4}, // ref link def destination
+		// Line 5
+		{"api-7", TextProtectionURL, 5},
+		{"svc-42", TextProtectionURL, 5},
+		{"api-51", TextProtectionURL, 5},
+		{"api-7", TextProtectionURL, 5},
+		{"api-7", TextProtectionURL, 5},
+		// Line 6
+		{"api-7", TextProtectionFilePath, 6},
+		{"svc-42", TextProtectionFilePath, 6},
+		{"api-51", TextProtectionFilePath, 6},
+		{"api-7", TextProtectionFilePath, 6},
+		{"api-7", TextProtectionFilePath, 6},
+		{"api-42", TextProtectionFilePath, 6},
+		// Line 7 (all prose punctuation)
+		{"api-7", TextProtectionNone, 7},
+		{"svc-42", TextProtectionNone, 7},
+		{"api-51", TextProtectionNone, 7},
+		{"api-7", TextProtectionNone, 7},
+		{"api-7", TextProtectionNone, 7},
+		{"api-7", TextProtectionNone, 7},
+		{"api-7", TextProtectionNone, 7},
+		{"api-7", TextProtectionNone, 7},
+		{"api-7", TextProtectionNone, 7},
+		{"api-7", TextProtectionNone, 7},
+		// Line 8: only api-70 matches (as #70, NOT api-7); all other tokens rejected
+		{"api-70", TextProtectionNone, 8},
+		// Line 10-12: fenced code block
+		{"api-51", TextProtectionNone, 10},
+		{"api-7", TextProtectionURL, 11},
+		{"api-7", TextProtectionFilePath, 12},
+	}
+
+	if len(matches) != len(want) {
+		for i, m := range matches {
+			t.Logf("got[%d]: line=%d col=%d token=%q prot=%q snippet=%q", i, m.Line, m.Column, m.Token, m.Protection, m.Snippet)
+		}
+		t.Fatalf("got %d matches, want %d", len(matches), len(want))
+	}
+	for i, w := range want {
+		got := matches[i]
+		if got.Token != w.token || got.Protection != w.protection || got.Line != w.line {
+			t.Errorf("match[%d] = (token=%q prot=%q line=%d), want (token=%q prot=%q line=%d) snippet=%q",
+				i, got.Token, got.Protection, got.Line, w.token, w.protection, w.line, got.Snippet)
+		}
+		if got.Column <= 0 || got.Snippet == "" {
+			t.Errorf("match[%d] missing location/snippet: %+v", i, got)
+		}
+	}
+}
+
+func TestRewritePelletReferencesOnceCyclicAndCRLF(t *testing.T) {
+	t.Parallel()
+
+	// Cyclic swap: api-1 -> api-2 and api-2 -> api-1, plus CRLF preservation.
+	original := "First api-1 then api-2.\r\nBack to api-2 and api-1.\r\n"
+	matches := ScanPelletReferencesForImport(original, []string{"api"})
+	if len(matches) != 4 {
+		t.Fatalf("got %d matches, want 4", len(matches))
+	}
+	replacements := map[int]string{
+		0: "api-2",
+		1: "api-1",
+		2: "api-1",
+		3: "api-2",
+	}
+	rewritten := RewritePelletReferencesOnce(original, matches, replacements)
+	want := "First api-2 then api-1.\r\nBack to api-1 and api-2.\r\n"
+	if rewritten != want {
+		t.Fatalf("rewritten = %q, want %q", rewritten, want)
+	}
+
+	diff := UnifiedLineDiff(original, rewritten)
+	if !strings.Contains(diff, "-First api-1 then api-2.\n+First api-2 then api-1.\n") ||
+		!strings.Contains(diff, "-Back to api-2 and api-1.\n+Back to api-1 and api-2.\n") {
+		t.Fatalf("unexpected diff:\n%s", diff)
+	}
+}
+
+func TestComputeImportMatchIDDeterministic(t *testing.T) {
+	t.Parallel()
+
+	id1 := ComputeImportMatchID("deadbeef", "pellet:api-7", "description", 12)
+	id2 := ComputeImportMatchID("deadbeef", "pellet:api-7", "description", 12)
+	id3 := ComputeImportMatchID("deadbeef", "pellet:api-7", "description", 13)
+	id4 := ComputeImportMatchID("cafebabe", "pellet:api-7", "description", 12)
+	if id1 != id2 {
+		t.Fatalf("non-deterministic match id: %q vs %q", id1, id2)
+	}
+	if !strings.HasPrefix(id1, "m_") || len(id1) != 18 {
+		t.Fatalf("unexpected match id format: %q", id1)
+	}
+	if id1 == id3 || id1 == id4 {
+		t.Fatalf("match ids collided: %q %q %q", id1, id3, id4)
+	}
+}
+
+func TestScanPelletReferencesForImportEdgeCases(t *testing.T) {
+	t.Parallel()
+
+	// Inline code inside Markdown link label, angle-bracket destination, parenthesized URL,
+	// Wikipedia balanced-paren URL, and longest-token redirect preference.
+	text := "Run [`pl show api-v2-7`](<docs/my dir/api-7.md>) and (https://example.com/api-7) and https://en.wikipedia.org/wiki/Spec_(api-7)."
+	matches := ScanPelletReferencesForImport(text, []string{"api", "api-v2"})
+	if len(matches) != 4 {
+		t.Fatalf("got %d matches (%+v), want 4", len(matches), matches)
+	}
+	if matches[0].Token != "api-v2-7" || matches[0].Reference.ProjectCode != "api-v2" || matches[0].Protection != TextProtectionNone {
+		t.Fatalf("match[0] = %+v", matches[0])
+	}
+	if matches[1].Token != "api-7" || matches[1].Protection != TextProtectionMarkdownLinkDestination {
+		t.Fatalf("match[1] = %+v", matches[1])
+	}
+	if matches[2].Token != "api-7" || matches[2].Protection != TextProtectionURL {
+		t.Fatalf("match[2] = %+v", matches[2])
+	}
+	if matches[3].Token != "api-7" || matches[3].Protection != TextProtectionURL {
+		t.Fatalf("match[3] = %+v", matches[3])
+	}
+
+	// Long-line snippet truncation keeps the token visible with ellipsis.
+	longLine := strings.Repeat("a", 90) + " api-7 " + strings.Repeat("b", 90)
+	longMatches := ScanPelletReferencesForImport(longLine, []string{"api"})
+	if len(longMatches) != 1 {
+		t.Fatalf("got %d matches, want 1", len(longMatches))
+	}
+	if !strings.Contains(longMatches[0].Snippet, "api-7") || !strings.HasPrefix(longMatches[0].Snippet, "...") || !strings.HasSuffix(longMatches[0].Snippet, "...") {
+		t.Fatalf("unexpected truncated snippet: %q", longMatches[0].Snippet)
+	}
+}

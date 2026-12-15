@@ -588,6 +588,112 @@ pl [--project CODE] export FILE (--all | --group NAME ... | --pellet ID ...)
   freelist/companion files, and publishes it atomically without overwriting an
   existing path (`export_path_exists`, exit 4).
 
+### `pl import`
+
+Validate a portable SQLite transfer file and preview importing its groups,
+pellets, and review checkpoints into an initialized destination project without
+writing to the destination database.
+
+```text
+pl [--project CODE] import FILE
+    [--preserve-numbers]
+    [--rename-group SOURCE NEW ...]
+    [--use-group SOURCE EXISTING ...]
+    [--map-ref OLD EXISTING ...]
+    [--literal MATCH_ID ...]
+    [--literal-refs]
+    [--keep-unmapped]
+    [--copy-again]
+```
+
+- **Read-only preview and validation:**
+  - `FILE` is staged as a private read-only snapshot, hashed with SHA-256, and
+    validated against the transfer schema contract, types, bounds, foreign keys,
+    and domain invariants before planning. Malformed files, live databases,
+    unsupported format versions, companion files (`-wal`/`-shm`/`-journal`),
+    executable schema objects, and incomplete review scopes are rejected.
+  - Destination project selection uses the current registered Git repository or
+    global `--project CODE` (canonical code or direct redirect). Preview opens
+    the destination database strictly read-only (`mode=ro`, `query_only=ON`,
+    `trusted_schema=OFF`), never bootstraps a database or registers a workspace,
+    never runs migrations or hot-journal recovery, and performs zero writes.
+- **Numbering:**
+  - Default copy allocates consecutive numbers in ascending source number order
+    starting at the destination project's `next_pellet_number`, using the
+    destination's canonical code without filling gaps.
+  - `--preserve-numbers` requires a whole-project (`--all`) transfer file and a
+    destination project that has never allocated a pellet (`next_pellet_number = 1`)
+    and has no groups. It keeps source numbers and copies the source's
+    `next_pellet_number` (including purged gaps). Ineligible requests are
+    rejected (`preserve_numbers_ineligible`, exit 4) without falling back to
+    renumbering.
+  - Explicit ID mappings are returned even when source and destination IDs are
+    identical. Existing destination pellets, redirects, and text are never
+    modified.
+- **Group resolution options:**
+  - Incoming groups create distinct destination groups at revision 1 with their
+    context rewritten through the complete ID map. An exact name collision with
+    an existing destination group blocks apply (`group_conflict`) until resolved:
+  - `--rename-group SOURCE NEW` (repeatable) creates the incoming group under an
+    unused destination name.
+  - `--use-group SOURCE EXISTING` (repeatable) attaches incoming members to an
+    existing destination group, keeping its context and revision, showing the
+    context diff and any discarded incoming context bytes, and binding the
+    existing group's revision into the apply token.
+  - All group names are resolved together; unknown names, conflicting rules,
+    duplicate new names, and renames targeting existing destination groups are
+    rejected. Group names are never rewritten in free text.
+- **Single-pass reference rewriting and resolution options:**
+  - The complete ID map is built before processing text so forward references,
+    cycles, self-references, and same-project copies are replaced simultaneously
+    in one pass while preserving all other bytes, Markdown formatting, and line
+    endings.
+  - Pellet titles and descriptions, imported group contexts (excluding contexts
+    discarded by `--use-group`), and retained checkpoint target snapshot titles
+    and descriptions are scanned for the source canonical code and source
+    aliases using exact boundary rules (longest valid code first; never matching
+    tokens touching letters, digits, underscores, or hyphens).
+  - Inline code spans, fenced code blocks, and Markdown link labels are
+    rewritten. URLs, Markdown link destinations, and file paths are protected,
+    left unchanged, and reported with owner, field, line/column, snippet, and a
+    deterministic `match_id` derived from the file digest, owner, field, and
+    original byte offset. External IDs, model preferences, and unrelated codes
+    are left untouched. Field sizes (including the 1 MiB group context limit)
+    are revalidated after substitution.
+  - `--literal MATCH_ID` (repeatable) keeps one specific previewed text match
+    unchanged; unknown match IDs are rejected (`unknown_match_id`, exit 3).
+  - `--literal-refs` disables all free-text reference substitutions while
+    keeping structured group membership and review checkpoint scope remapping.
+    Mutually exclusive with `--literal` and `--map-ref`.
+  - Source references outside the export selection remain unchanged and report
+    whether the original spelling resolves in the destination database or will
+    match a newly allocated destination ID. They block apply
+    (`unmapped_source_reference`) until resolved with `--map-ref OLD EXISTING`
+    (repeatable; validates `OLD` in the source project/aliases without
+    overriding included pellets or creating conflicting alias rules, validates
+    `EXISTING` in the selected destination project/aliases, and affects text
+    only) or acknowledged with `--keep-unmapped`. Protected and literal matches
+    of omitted references cannot be rewritten by `--map-ref` and require
+    `--keep-unmapped` to acknowledge.
+  - `--copy-again` records intent to plan a fresh copy of a previously imported
+    transfer file and is bound into the plan token.
+- **Queue, lifecycle, checkpoints, and apply token:**
+  - `in_progress` pellets are planned as `open` with workspace ownership cleared;
+    active pellets append to the queue tail in source `active_rank` order;
+    `closed`, `maybe_later`, and removed review states are preserved; review
+    checkpoint scopes remap target numbers and `selected_reference` and
+    recompute readiness. Checkpoints with purged/missing targets
+    (`target_missing = 1`) are currently rejected
+    (`missing_review_targets_unsupported`, exit 4) with the affected checkpoint
+    IDs until missing-target snapshot storage is supported.
+  - Preview emits the standard `--json` envelope and readable human output with
+    destination summary, counts, ID map, group resolutions, queue and lifecycle
+    changes, review checkpoints, text diffs, match locations, warnings, and
+    conflicts. Only an applicable plan (zero conflicts) emits a deterministic
+    `plan_token` bound to the file digest, destination identity, resolved
+    options, deterministic plan, affected group revisions, and referenced
+    destination rows, excluding wall-clock time.
+
 ### `pl purge`
 
 Permanently delete closed pellets from a project.

@@ -13,16 +13,20 @@ import (
 )
 
 type TransferExporterOpener func(ctx context.Context, path string) (storage.TransferExporter, error)
+type TransferImporterOpener func(ctx context.Context, path string) (storage.TransferImporter, error)
 type TransferFileWriter func(ctx context.Context, path string, snapshot storage.TransferSnapshot) (storage.TransferManifest, error)
+type TransferFileReader func(ctx context.Context, path string) (storage.TransferSnapshot, error)
 
-// TransferManager coordinates read-only export planning and atomic portable
-// SQLite snapshot publication.
+// TransferManager coordinates read-only export/import planning and atomic
+// portable SQLite snapshot publication.
 type TransferManager struct {
-	Projects  ProjectManager
-	Open      TransferExporterOpener
-	WriteFile TransferFileWriter
-	NewUUID   func() string
-	Now       func() time.Time
+	Projects     ProjectManager
+	Open         TransferExporterOpener
+	OpenImporter TransferImporterOpener
+	WriteFile    TransferFileWriter
+	ReadFile     TransferFileReader
+	NewUUID      func() string
+	Now          func() time.Time
 }
 
 // ExportResult is the public application summary returned by both dry-run and
@@ -204,6 +208,76 @@ func omittedReviewTargetsError(sourceProject string, omitted []storage.ExportOmi
 
 func closeTransferExporter(exporter storage.TransferExporter, operationErr error) error {
 	closeErr := exporter.Close()
+	if operationErr != nil {
+		if closeErr != nil {
+			return errors.Join(operationErr, closeErr)
+		}
+		return operationErr
+	}
+	if closeErr != nil {
+		return domain.WrapError(domain.Storage, "database_close_failed", "could not close the Pellets database", nil, closeErr)
+	}
+	return nil
+}
+
+// ImportPreviewResult is the public application result returned by read-only
+// `pl import FILE` planning.
+type ImportPreviewResult struct {
+	Path string
+	Plan storage.ImportPlan
+}
+
+// PreviewImport validates a portable SQLite transfer file and plans an import
+// against an initialized destination project without mutating the destination
+// database or bootstrapping a project/workspace.
+func (manager TransferManager) PreviewImport(
+	ctx context.Context,
+	database Database,
+	workingDirectory string,
+	selectedCode string,
+	sourcePath string,
+	options storage.ImportOptions,
+) (ImportPreviewResult, error) {
+	if manager.OpenImporter == nil || manager.ReadFile == nil {
+		return ImportPreviewResult{}, domain.NewError(domain.Unexpected, "internal_error", "transfer manager is not configured for import", nil)
+	}
+	if sourcePath == "" {
+		return ImportPreviewResult{}, domain.NewError(domain.Usage, "missing_import_path", "import requires a source FILE path", nil)
+	}
+
+	resolvedPath := sourcePath
+	if !filepath.IsAbs(resolvedPath) {
+		resolvedPath = filepath.Join(workingDirectory, resolvedPath)
+	}
+	resolvedPath = filepath.Clean(resolvedPath)
+
+	selector, err := manager.projectSelector(ctx, database, workingDirectory, selectedCode)
+	if err != nil {
+		return ImportPreviewResult{}, err
+	}
+
+	snapshot, err := manager.ReadFile(ctx, resolvedPath)
+	if err != nil {
+		return ImportPreviewResult{}, err
+	}
+
+	importer, err := manager.OpenImporter(ctx, database.Path)
+	if err != nil {
+		return ImportPreviewResult{}, err
+	}
+	plan, planErr := importer.PlanImport(ctx, selector, snapshot, options)
+	if err := closeTransferImporter(importer, planErr); err != nil {
+		return ImportPreviewResult{}, err
+	}
+
+	return ImportPreviewResult{
+		Path: resolvedPath,
+		Plan: plan,
+	}, nil
+}
+
+func closeTransferImporter(importer storage.TransferImporter, operationErr error) error {
+	closeErr := importer.Close()
 	if operationErr != nil {
 		if closeErr != nil {
 			return errors.Join(operationErr, closeErr)
