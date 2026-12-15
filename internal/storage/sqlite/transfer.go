@@ -58,56 +58,20 @@ func OpenTransferExporter(ctx context.Context, databasePath string) (*TransferEx
 	return &TransferExporter{db: db}, nil
 }
 
+const (
+	sqliteReadOnlyRecovery = 8 | (1 << 8) // SQLITE_READONLY_RECOVERY (264)
+	sqliteReadOnlyRollback = 8 | (3 << 8) // SQLITE_READONLY_ROLLBACK (776)
+)
+
 func openLiveExportDB(ctx context.Context, databasePath string, latest int) (*sql.DB, error) {
-	useReadOnlyMode := false
-	if walInfo, err := os.Stat(databasePath + "-wal"); err == nil && walInfo.Size() > 0 {
-		// An active or uncheckpointed WAL already exists; open with mode=ro so
-		// closing the exporter can never checkpoint WAL frames into the source.
-		useReadOnlyMode = true
-	}
-
-	if !useReadOnlyMode {
-		dsn, err := queryOnlyDataSourceName(databasePath)
-		if err != nil {
-			return nil, domain.WrapError(domain.Storage, "database_open_failed", "could not open database read-only", nil, err)
-		}
-		db, err := openVerifiedLiveExportDB(ctx, dsn, latest)
-		if err == nil {
-			return db, nil
-		}
-		if !shouldFallbackToReadOnlyMode(databasePath, err) {
-			return nil, err
-		}
-	}
-
+	// Always open the live source database with SQLITE_OPEN_READONLY (mode=ro)
+	// without immutable=1 so normal WAL visibility is preserved while SQLite can
+	// never mutate pages, run hot-journal recovery, or checkpoint on close.
 	roDSN, err := readOnlyDataSourceName(databasePath)
 	if err != nil {
 		return nil, domain.WrapError(domain.Storage, "database_open_failed", "could not open database read-only", nil, err)
 	}
 	return openVerifiedLiveExportDB(ctx, roDSN, latest)
-}
-
-func queryOnlyDataSourceName(databasePath string) (string, error) {
-	u, err := absoluteFileURL(databasePath)
-	if err != nil {
-		return "", err
-	}
-	query := u.Query()
-	query.Set("mode", "rw")
-	query.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", busyTimeoutMilliseconds))
-	query.Add("_pragma", "foreign_keys(ON)")
-	query.Add("_pragma", "query_only(ON)")
-	query.Add("_pragma", "trusted_schema(OFF)")
-	u.RawQuery = query.Encode()
-	return u.String(), nil
-}
-
-func shouldFallbackToReadOnlyMode(databasePath string, openErr error) bool {
-	if domain.PublicError(openErr).Code != "database_open_failed" {
-		return false
-	}
-	info, err := os.Stat(databasePath)
-	return err == nil && info.Mode().IsRegular()
 }
 
 func openVerifiedLiveExportDB(ctx context.Context, dsn string, latest int) (*sql.DB, error) {
@@ -125,13 +89,39 @@ func openVerifiedLiveExportDB(ctx context.Context, dsn string, latest int) (*sql
 	return db, nil
 }
 
+func exportReadOnlyOpenError(operation, fallbackMessage string, err error) error {
+	if isSQLiteReadOnlyRecoveryError(err) {
+		return domain.WrapError(
+			domain.Storage,
+			"database_open_failed",
+			"database requires recovery before read-only export",
+			map[string]any{"operation": operation},
+			err,
+		)
+	}
+	return domain.WrapError(domain.Storage, "database_open_failed", fallbackMessage, nil, err)
+}
+
+func isSQLiteReadOnlyRecoveryError(err error) bool {
+	var sqliteError interface{ Code() int }
+	if !errors.As(err, &sqliteError) {
+		return false
+	}
+	switch sqliteError.Code() {
+	case sqliteReadOnlyRecovery, sqliteReadOnlyRollback:
+		return true
+	default:
+		return false
+	}
+}
+
 func verifyLiveExportDatabaseReadOnly(ctx context.Context, db *sql.DB, latest int) error {
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		if stable := stableDatabaseError("open export database connection", err); stable != nil {
 			return stable
 		}
-		return domain.WrapError(domain.Storage, "database_open_failed", "could not open database read-only", nil, err)
+		return exportReadOnlyOpenError("open export database connection", "could not open database read-only", err)
 	}
 	defer conn.Close()
 
@@ -164,7 +154,7 @@ func verifyLiveExportDatabaseReadOnly(ctx context.Context, db *sql.DB, latest in
 		if stable := stableDatabaseError("read database schema version", err); stable != nil {
 			return stable
 		}
-		return domain.WrapError(domain.Storage, "database_open_failed", "could not verify database version", nil, err)
+		return exportReadOnlyOpenError("read database schema version", "could not verify database version", err)
 	}
 	if err := validateSchemaVersion(version, latest); err != nil {
 		return err

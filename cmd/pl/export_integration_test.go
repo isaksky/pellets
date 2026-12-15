@@ -182,10 +182,16 @@ func TestCompiledExportRejectsOlderSchemaWithoutMigrating(t *testing.T) {
 		if !bytes.Equal(afterBytes, fixtureBytes) {
 			t.Fatalf("pl %v mutated legacy database bytes", args)
 		}
-		for _, suffix := range []string{"-wal", "-shm", "-journal"} {
-			if _, statErr := os.Lstat(dbPath + suffix); !errors.Is(statErr, os.ErrNotExist) {
-				t.Fatalf("pl %v created sidecar %q: %v", args, dbPath+suffix, statErr)
-			}
+		if _, statErr := os.Lstat(dbPath + "-journal"); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("pl %v created unexpected journal %q: %v", args, dbPath+"-journal", statErr)
+		}
+		// released-v26.db uses WAL mode; mode=ro in a writable directory may
+		// create an empty 0-byte -wal (and -shm) for WAL visibility without
+		// writing any WAL frames.
+		if info, statErr := os.Lstat(dbPath + "-wal"); statErr == nil && info.Size() != 0 {
+			t.Fatalf("pl %v wrote %d bytes to WAL sidecar %q", args, info.Size(), dbPath+"-wal")
+		} else if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("stat WAL sidecar %q: %v", dbPath+"-wal", statErr)
 		}
 	}
 
@@ -200,6 +206,124 @@ func TestCompiledExportRejectsOlderSchemaWithoutMigrating(t *testing.T) {
 	}
 	if version != 26 {
 		t.Fatalf("legacy database user_version = %d, want 26 (unmigrated)", version)
+	}
+}
+
+func TestCompiledExportRejectsHotJournalWithoutRecovery(t *testing.T) {
+	executable := buildFoundationExecutable(t)
+
+	repoDir := filepath.Join(t.TempDir(), "hot-journal-repo")
+	if err := os.MkdirAll(filepath.Join(repoDir, ".pellets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := foundationGitCommand(repoDir, "init", "-q"); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+
+	// Build a rollback-mode older database with an authentic hot journal from
+	// an uncommitted transaction that spilled dirty pages to disk.
+	stageDir := t.TempDir()
+	livePath := filepath.Join(stageDir, "live-rollback.db")
+	raw, err := sql.Open("sqlite", livePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw.SetMaxOpenConns(1)
+	raw.SetMaxIdleConns(1)
+	defer raw.Close()
+	for _, stmt := range []string{
+		"PRAGMA journal_mode = DELETE",
+		"PRAGMA synchronous = OFF",
+		"PRAGMA page_size = 4096",
+		"PRAGMA user_version = 26",
+		"CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL)",
+	} {
+		if _, err := raw.Exec(stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	initialBody := strings.Repeat("x", 3000)
+	for i := 1; i <= 5; i++ {
+		if _, err := raw.Exec("INSERT INTO notes (id, body) VALUES (?, ?)", i, initialBody); err != nil {
+			t.Fatalf("insert %d: %v", i, err)
+		}
+	}
+	cleanDB, err := os.ReadFile(livePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := raw.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirtyBody := strings.Repeat("y", 3000)
+	for i := 1; i <= 5; i++ {
+		if _, err := tx.Exec("UPDATE notes SET body = ? WHERE id = ?", dirtyBody, i); err != nil {
+			_ = tx.Rollback()
+			t.Fatalf("update %d: %v", i, err)
+		}
+	}
+	beforeJournal, err := os.ReadFile(livePath + "-journal")
+	if err != nil || len(beforeJournal) == 0 {
+		_ = tx.Rollback()
+		t.Fatalf("expected non-empty hot journal, len=%d err=%v", len(beforeJournal), err)
+	}
+	hotJournalMagic := []byte{0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7}
+	if !bytes.HasPrefix(beforeJournal, hotJournalMagic) {
+		_ = tx.Rollback()
+		t.Fatalf("expected synced hot journal magic header, got %x", beforeJournal[:min(16, len(beforeJournal))])
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	beforeDB, err := os.ReadFile(livePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(beforeDB, cleanDB) {
+		t.Fatal("expected committed update to modify database file before crash snapshot")
+	}
+
+	dbPath := filepath.Join(repoDir, ".pellets", "pellets.db")
+	journalPath := dbPath + "-journal"
+	if err := os.WriteFile(dbPath, beforeDB, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(journalPath, beforeJournal, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	outFile := filepath.Join(repoDir, "should-not-exist.sqlite")
+	for _, args := range [][]string{
+		{"--project", "demo", "export", outFile, "--all", "--dry-run"},
+		{"--project", "demo", "export", outFile, "--all"},
+	} {
+		res := runFoundationCLIWithBlockedStdin(t, executable, repoDir, args...)
+		if res.exit != 5 || !strings.Contains(res.stderr, `"code":"database_open_failed"`) || !strings.Contains(res.stderr, "requires recovery") {
+			t.Fatalf("pl %v = %+v, want exit 5 database_open_failed mentioning recovery", args, res)
+		}
+		if _, statErr := os.Lstat(outFile); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("pl %v created output file: %v", args, statErr)
+		}
+		afterDB, err := os.ReadFile(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(afterDB, beforeDB) {
+			t.Fatalf("pl %v mutated hot-journal database bytes", args)
+		}
+		afterJournal, err := os.ReadFile(journalPath)
+		if err != nil {
+			t.Fatalf("pl %v deleted or hid hot journal: %v", args, err)
+		}
+		if !bytes.Equal(afterJournal, beforeJournal) {
+			t.Fatalf("pl %v mutated hot journal bytes", args)
+		}
+		for _, suffix := range []string{"-wal", "-shm"} {
+			if _, statErr := os.Lstat(dbPath + suffix); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("pl %v created unexpected sidecar %q: %v", args, dbPath+suffix, statErr)
+			}
+		}
 	}
 }
 
