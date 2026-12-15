@@ -690,9 +690,10 @@ pl [--project CODE] import FILE
     destination summary, counts, ID map, group resolutions, queue and lifecycle
     changes, review checkpoints, text diffs, match locations, warnings, and
     conflicts. Only an applicable plan (zero conflicts) emits a deterministic
-    `plan_token` bound to the file digest, destination identity, resolved
-    options, deterministic plan, affected group revisions, and referenced
-    destination rows, excluding wall-clock time.
+    `plan_token` bound to the file digest, destination database and project
+    identity, resolved options, deterministic plan (including queue planning
+    state), affected group revisions, and referenced destination rows, excluding
+    wall-clock time.
 
 ### `pl purge`
 

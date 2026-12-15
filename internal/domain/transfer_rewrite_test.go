@@ -177,3 +177,94 @@ func TestScanPelletReferencesForImportEdgeCases(t *testing.T) {
 		t.Fatalf("unexpected truncated snippet: %q", longMatches[0].Snippet)
 	}
 }
+
+func TestScanPelletReferencesURLApostrophesAndParenthesizedPaths(t *testing.T) {
+	t.Parallel()
+
+	text := strings.Join([]string{
+		"Query URL https://example.com/?q='api-7' and \"https://example.com/?q='api-7'\" and (https://example.com/?q='api-7').",
+		"Bracket URLs https://example.com/?filter[id]=api-7 and http://[::1]:8080?id=api-7.",
+		"Single-quoted URL list ['https://example.com/api-1','api-7'] leaves second token prose.",
+		"Paren paths: docs/(api-7).md, (docs/(api-7).md)., src/(api-7)/page.tsx, (api-7).md, app/[api-7]/page.tsx, C:\\work\\(api-7)\\file.go.",
+		"Markdown link [api-7](docs/(api-7).md) rewrites label and protects destination; [docs/(api-7).md](https://example.com/x) protects path label.",
+		"Prose parens: (api-7), ((api-7)), (api-7)., foo(api-7, docs/bar.md), obj.method(api-7).",
+	}, "\n")
+
+	matches := ScanPelletReferencesForImport(text, []string{"api"})
+	type wantMatch struct {
+		token      string
+		protection TextProtectionReason
+		line       int
+	}
+	want := []wantMatch{
+		// Line 1: all three URLs preserve apostrophes and protect api-7
+		{"api-7", TextProtectionURL, 1},
+		{"api-7", TextProtectionURL, 1},
+		{"api-7", TextProtectionURL, 1},
+		// Line 2: balanced brackets inside URLs protect api-7
+		{"api-7", TextProtectionURL, 2},
+		{"api-7", TextProtectionURL, 2},
+		// Line 3: single-quoted URL ends at closing quote, leaving api-7 rewritable
+		{"api-1", TextProtectionURL, 3},
+		{"api-7", TextProtectionNone, 3},
+		// Line 4: complete file path spans containing parentheses/brackets
+		{"api-7", TextProtectionFilePath, 4},
+		{"api-7", TextProtectionFilePath, 4},
+		{"api-7", TextProtectionFilePath, 4},
+		{"api-7", TextProtectionFilePath, 4},
+		{"api-7", TextProtectionFilePath, 4},
+		{"api-7", TextProtectionFilePath, 4},
+		// Line 5: Markdown link label vs destination
+		{"api-7", TextProtectionNone, 5},
+		{"api-7", TextProtectionMarkdownLinkDestination, 5},
+		{"api-7", TextProtectionFilePath, 5},
+		// Line 6: non-path parenthesized prose/calls remain rewritable
+		{"api-7", TextProtectionNone, 6},
+		{"api-7", TextProtectionNone, 6},
+		{"api-7", TextProtectionNone, 6},
+		{"api-7", TextProtectionNone, 6},
+		{"api-7", TextProtectionNone, 6},
+	}
+
+	if len(matches) != len(want) {
+		for i, m := range matches {
+			t.Logf("got[%d]: line=%d col=%d token=%q prot=%q snippet=%q", i, m.Line, m.Column, m.Token, m.Protection, m.Snippet)
+		}
+		t.Fatalf("got %d matches, want %d", len(matches), len(want))
+	}
+	for i, w := range want {
+		got := matches[i]
+		if got.Token != w.token || got.Protection != w.protection || got.Line != w.line {
+			t.Errorf("match[%d] = (token=%q prot=%q line=%d), want (token=%q prot=%q line=%d) snippet=%q",
+				i, got.Token, got.Protection, got.Line, w.token, w.protection, w.line, got.Snippet)
+		}
+	}
+
+	// Verify rewriting unprotected matches leaves https://example.com/?q='api-7' and docs/(api-7).md untouched.
+	replacements := make(map[int]string)
+	for i, m := range matches {
+		if m.Protection == TextProtectionNone {
+			replacements[i] = "core-90"
+		}
+	}
+	rewritten := RewritePelletReferencesOnce(text, matches, replacements)
+	for _, mustStay := range []string{
+		"https://example.com/?q='api-7'",
+		"docs/(api-7).md",
+		"src/(api-7)/page.tsx",
+		"(api-7).md",
+	} {
+		if !strings.Contains(rewritten, mustStay) {
+			t.Fatalf("expected protected %q to stay unchanged in:\n%s", mustStay, rewritten)
+		}
+	}
+	for _, mustRewrite := range []string{
+		"['https://example.com/api-1','core-90']",
+		"[core-90](docs/(api-7).md)",
+		"(core-90), ((core-90)), (core-90)., foo(core-90, docs/bar.md), obj.method(core-90).",
+	} {
+		if !strings.Contains(rewritten, mustRewrite) {
+			t.Fatalf("expected unprotected rewrite %q in:\n%s", mustRewrite, rewritten)
+		}
+	}
+}

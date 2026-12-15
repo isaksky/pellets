@@ -214,16 +214,18 @@ type byteSpan struct {
 	end   int
 }
 
-// FindProtectedTextSpans returns all Markdown link destination spans and URL
-// spans in text. File paths are additionally evaluated per matched token.
+// FindProtectedTextSpans returns all Markdown link destination spans, URL
+// spans, and file path spans in text.
 func FindProtectedTextSpans(text string) []ProtectedTextSpan {
 	if text == "" {
 		return nil
 	}
 	codeSpans := findMarkdownCodeRegions(text)
-	var spans []ProtectedTextSpan
-	spans = append(spans, findMarkdownLinkDestinations(text, codeSpans)...)
+	mdSpans, inlineLinkParens := findMarkdownLinkDestinations(text, codeSpans)
+	spans := make([]ProtectedTextSpan, 0, len(mdSpans))
+	spans = append(spans, mdSpans...)
 	spans = append(spans, findURLSpans(text)...)
+	spans = append(spans, findFilePathSpans(text, inlineLinkParens)...)
 	return spans
 }
 
@@ -381,8 +383,9 @@ func inByteSpan(offset int, spans []byteSpan) (int, bool) {
 	return 0, false
 }
 
-func findMarkdownLinkDestinations(text string, codeRegions []byteSpan) []ProtectedTextSpan {
+func findMarkdownLinkDestinations(text string, codeRegions []byteSpan) ([]ProtectedTextSpan, map[int]bool) {
 	var spans []ProtectedTextSpan
+	var inlineLinkParens map[int]bool
 
 	// 1. Reference link definitions: ^[ ]{0,3}[label]: <dest> or dest
 	pos := 0
@@ -421,17 +424,22 @@ func findMarkdownLinkDestinations(text string, codeRegions []byteSpan) []Protect
 		if closeBracket < 0 || closeBracket+1 >= len(text) || text[closeBracket+1] != '(' {
 			continue
 		}
-		destStart, destEnd, ok := parseInlineLinkDestination(text, closeBracket+1)
+		openParen := closeBracket + 1
+		destStart, destEnd, ok := parseInlineLinkDestination(text, openParen)
 		if ok && destStart < destEnd {
 			spans = append(spans, ProtectedTextSpan{
 				Start:  destStart,
 				End:    destEnd,
 				Reason: TextProtectionMarkdownLinkDestination,
 			})
+			if inlineLinkParens == nil {
+				inlineLinkParens = make(map[int]bool)
+			}
+			inlineLinkParens[openParen] = true
 		}
 	}
 
-	return spans
+	return spans, inlineLinkParens
 }
 
 func parseReferenceLinkDef(text string, lineStart, lineEnd int) (int, int, bool) {
@@ -643,7 +651,8 @@ func findURLSpans(text string) []ProtectedTextSpan {
 		}
 		if schemeStart < sep && isASCIIAlpha(text[schemeStart]) &&
 			(schemeStart == 0 || !isURLSchemePredecessor(text[schemeStart-1])) {
-			end := scanURLEnd(text, sep+3)
+			stopAtSingleQuote := schemeStart > 0 && text[schemeStart-1] == '\''
+			end := scanURLEnd(text, sep+3, stopAtSingleQuote)
 			if end > sep+3 {
 				spans = append(spans, ProtectedTextSpan{
 					Start:  schemeStart,
@@ -666,7 +675,8 @@ func findURLSpans(text string) []ProtectedTextSpan {
 		}
 		start := search + rel
 		if start == 0 || !isURLSchemePredecessor(text[start-1]) {
-			end := scanURLEnd(text, start+len("mailto:"))
+			stopAtSingleQuote := start > 0 && text[start-1] == '\''
+			end := scanURLEnd(text, start+len("mailto:"), stopAtSingleQuote)
 			if end > start+len("mailto:") {
 				spans = append(spans, ProtectedTextSpan{
 					Start:  start,
@@ -700,7 +710,8 @@ func findURLSpans(text string) []ProtectedTextSpan {
 			continue
 		}
 		pathStart := hostEnd + 1
-		pathEnd := scanURLEnd(text, pathStart)
+		stopAtSingleQuote := userStart > 0 && text[userStart-1] == '\''
+		pathEnd := scanURLEnd(text, pathStart, stopAtSingleQuote)
 		if pathEnd <= pathStart {
 			continue
 		}
@@ -718,24 +729,37 @@ func findURLSpans(text string) []ProtectedTextSpan {
 	return spans
 }
 
-func scanURLEnd(text string, start int) int {
+func scanURLEnd(text string, start int, stopAtSingleQuote bool) int {
 	i := start
 	parenDepth := 0
+	bracketDepth := 0
 	for i < len(text) {
 		c := text[i]
-		if isWhitespaceByte(c) || c == '<' || c == '>' || c == '"' || c == '\'' || c == '`' || c == '[' || c == ']' {
+		if isWhitespaceByte(c) || c == '<' || c == '>' || c == '"' || c == '`' {
 			break
 		}
-		if c == '(' {
+		if c == '\'' && stopAtSingleQuote {
+			break
+		}
+		switch c {
+		case '(':
 			parenDepth++
-		} else if c == ')' {
+		case ')':
 			if parenDepth == 0 {
-				break
+				goto done
 			}
 			parenDepth--
+		case '[':
+			bracketDepth++
+		case ']':
+			if bracketDepth == 0 {
+				goto done
+			}
+			bracketDepth--
 		}
 		i++
 	}
+done:
 	for i > start {
 		last := text[i-1]
 		if last == '.' || last == ',' || last == ';' || last == ':' || last == '!' || last == '?' {
@@ -747,57 +771,234 @@ func scanURLEnd(text string, start int) int {
 	return i
 }
 
-func classifyMatchProtection(text string, start, end int, spans []ProtectedTextSpan) TextProtectionReason {
+func classifyMatchProtection(_ string, start, end int, spans []ProtectedTextSpan) TextProtectionReason {
 	best := TextProtectionNone
 	for _, s := range spans {
 		if start < s.End && end > s.Start {
-			if s.Reason == TextProtectionMarkdownLinkDestination {
+			switch s.Reason {
+			case TextProtectionMarkdownLinkDestination:
 				return TextProtectionMarkdownLinkDestination
-			}
-			if s.Reason == TextProtectionURL {
+			case TextProtectionURL:
 				best = TextProtectionURL
+			case TextProtectionFilePath:
+				if best == TextProtectionNone {
+					best = TextProtectionFilePath
+				}
 			}
 		}
 	}
-	if best != TextProtectionNone {
-		return best
-	}
-	if isFilePathMatch(text, start, end) {
-		return TextProtectionFilePath
-	}
-	return TextProtectionNone
+	return best
 }
 
-func isFilePathMatch(text string, start, end int) bool {
-	if start > 0 && (text[start-1] == '/' || text[start-1] == '\\') {
-		return true
+func findFilePathSpans(text string, inlineLinkParens map[int]bool) []ProtectedTextSpan {
+	var spans []ProtectedTextSpan
+	i := 0
+	for i < len(text) {
+		if isPathHardDelimiter(text[i]) {
+			i++
+			continue
+		}
+		runStart := i
+		i++
+		for i < len(text) && !isPathHardDelimiter(text[i]) && !inlineLinkParens[i] {
+			i++
+		}
+		s, e := trimPathCandidate(text, runStart, i)
+		if s < e && isFilePathToken(text[s:e]) {
+			spans = append(spans, ProtectedTextSpan{
+				Start:  s,
+				End:    e,
+				Reason: TextProtectionFilePath,
+			})
+		}
 	}
-	if end < len(text) && (text[end] == '/' || text[end] == '\\') {
-		return true
-	}
-	if end+1 < len(text) && text[end] == '.' && isASCIIAlpha(text[end+1]) {
-		return true
-	}
-	// Check whether the match sits inside a slash/backslash-containing token
-	// (e.g., C:\work\dir\api-7 or docs/prefix:api-7).
-	tokStart := start
-	for tokStart > 0 && !isPathTokenDelimiter(text[tokStart-1]) {
-		tokStart--
-	}
-	tokEnd := end
-	for tokEnd < len(text) && !isPathTokenDelimiter(text[tokEnd]) {
-		tokEnd++
-	}
-	tok := text[tokStart:tokEnd]
-	return strings.ContainsAny(tok, `/\`)
+	return spans
 }
 
-func isPathTokenDelimiter(c byte) bool {
+func isPathHardDelimiter(c byte) bool {
 	if isWhitespaceByte(c) {
 		return true
 	}
 	switch c {
-	case '"', '\'', '`', '<', '>', '(', ')', '[', ']', '{', '}', ',', ';':
+	case '"', '\'', '`', '<', '>', ',', ';':
+		return true
+	default:
+		return false
+	}
+}
+
+func trimPathCandidate(text string, start, end int) (int, int) {
+	for start < end {
+		last := text[end-1]
+		if last == ':' || last == '!' || last == '?' {
+			end--
+			continue
+		}
+		if last == '.' {
+			if end-start == 1 || (text[end-2] != '.' && text[end-2] != '/' && text[end-2] != '\\') {
+				end--
+				continue
+			}
+		}
+		if end-start >= 2 && isMatchingOuterDelimiter(text[start:end]) {
+			start++
+			end--
+			continue
+		}
+		if isLeadingOpenerUnmatched(text[start:end]) {
+			start++
+			continue
+		}
+		if isTrailingCloserUnmatched(text[start:end]) {
+			end--
+			continue
+		}
+		break
+	}
+	return start, end
+}
+
+func matchingCloser(open byte) byte {
+	switch open {
+	case '(':
+		return ')'
+	case '[':
+		return ']'
+	case '{':
+		return '}'
+	default:
+		return 0
+	}
+}
+
+func matchingOpener(close byte) byte {
+	switch close {
+	case ')':
+		return '('
+	case ']':
+		return '['
+	case '}':
+		return '{'
+	default:
+		return 0
+	}
+}
+
+func isMatchingOuterDelimiter(s string) bool {
+	closeCh := matchingCloser(s[0])
+	if closeCh == 0 || s[len(s)-1] != closeCh {
+		return false
+	}
+	depth := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] == s[0] {
+			depth++
+		} else if s[i] == closeCh {
+			depth--
+			if depth == 0 {
+				return i == len(s)-1
+			}
+		}
+	}
+	return false
+}
+
+func isLeadingOpenerUnmatched(s string) bool {
+	closeCh := matchingCloser(s[0])
+	if closeCh == 0 {
+		return false
+	}
+	depth := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] == s[0] {
+			depth++
+		} else if s[i] == closeCh {
+			depth--
+			if depth == 0 {
+				return false
+			}
+		}
+	}
+	return depth > 0
+}
+
+func isTrailingCloserUnmatched(s string) bool {
+	closeCh := s[len(s)-1]
+	openCh := matchingOpener(closeCh)
+	if openCh == 0 {
+		return false
+	}
+	depth := 0
+	for i := len(s) - 1; i >= 0; i-- {
+		if s[i] == closeCh {
+			depth++
+		} else if s[i] == openCh {
+			depth--
+			if depth == 0 {
+				return false
+			}
+		}
+	}
+	return depth > 0
+}
+
+func isFilePathToken(tok string) bool {
+	if len(tok) < 2 {
+		return false
+	}
+	if strings.ContainsAny(tok, `/\`) {
+		return true
+	}
+	return hasFilePathExtension(tok)
+}
+
+func hasFilePathExtension(tok string) bool {
+	base := stripLineColumnSuffix(tok)
+	dot := strings.LastIndexByte(base, '.')
+	if dot <= 0 || dot >= len(base)-1 || base[dot-1] == '.' {
+		return false
+	}
+	ext := base[dot+1:]
+	if len(ext) > 12 || !isASCIIAlpha(ext[0]) {
+		return false
+	}
+	for i := 1; i < len(ext); i++ {
+		c := ext[i]
+		if !isASCIIAlpha(c) && (c < '0' || c > '9') {
+			return false
+		}
+	}
+	return true
+}
+
+func stripLineColumnSuffix(tok string) string {
+	s := tok
+	for range 2 {
+		colon := strings.LastIndexByte(s, ':')
+		if colon <= 0 || colon == len(s)-1 {
+			break
+		}
+		allDigits := true
+		for i := colon + 1; i < len(s); i++ {
+			if s[i] < '0' || s[i] > '9' {
+				allDigits = false
+				break
+			}
+		}
+		if !allDigits {
+			break
+		}
+		s = s[:colon]
+	}
+	return s
+}
+
+func isPathTokenDelimiter(c byte) bool {
+	if isPathHardDelimiter(c) {
+		return true
+	}
+	switch c {
+	case '(', ')', '[', ']', '{', '}':
 		return true
 	default:
 		return false

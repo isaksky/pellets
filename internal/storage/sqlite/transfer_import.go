@@ -95,6 +95,17 @@ func ReadImportDestinationState(
 	snapshot storage.TransferSnapshot,
 	options storage.ImportOptions,
 ) (storage.ImportDestinationState, error) {
+	var databaseID string
+	if err := conn.QueryRowContext(ctx, `
+		SELECT value
+		FROM application_metadata
+		WHERE key = 'database_id'`).Scan(&databaseID); err != nil {
+		return storage.ImportDestinationState{}, importStorageError("read destination database identity", err)
+	}
+	if strings.TrimSpace(databaseID) == "" {
+		return storage.ImportDestinationState{}, importStorageError("read destination database identity", errors.New("database_id is empty"))
+	}
+
 	projectID, canonicalCode, nextNumber, err := resolveExportProject(ctx, conn, projectSelector)
 	if err != nil {
 		return storage.ImportDestinationState{}, err
@@ -204,6 +215,7 @@ func ReadImportDestinationState(
 	}
 
 	return storage.ImportDestinationState{
+		DatabaseID:          databaseID,
 		ProjectID:           projectID,
 		ProjectCode:         canonicalCode,
 		Aliases:             aliases,
@@ -348,6 +360,9 @@ func buildImportPlan(
 	if snapshot.Digest == "" {
 		return storage.ImportPlan{}, invalidTransferData("transfer snapshot digest is required")
 	}
+	if strings.TrimSpace(dest.DatabaseID) == "" {
+		return storage.ImportPlan{}, importStorageError("verify destination database identity", errors.New("destination database_id is required"))
+	}
 	if options.LiteralRefs && len(options.LiteralMatchIDs) > 0 {
 		return storage.ImportPlan{}, domain.NewError(
 			domain.Usage,
@@ -421,7 +436,10 @@ func buildImportPlan(
 		return 0
 	})
 
-	alloc := allocateImportNumbers(sourceCode, destCode, snapshot.Manifest, pellets, targets, dest.NextPelletNumber, options.PreserveNumbers)
+	alloc, err := allocateImportNumbers(sourceCode, destCode, snapshot.Manifest, pellets, targets, dest.NextPelletNumber, options.PreserveNumbers)
+	if err != nil {
+		return storage.ImportPlan{}, err
+	}
 
 	// 4. Resolve all incoming groups together.
 	groupPlan, groupConflicts, groupWarnings, resolvedRenames, resolvedUses, err := resolveImportGroups(groups, pellets, dest, options)
@@ -994,6 +1012,7 @@ func buildImportPlan(
 		SourceProject:          sourceCode,
 		SourceAliases:          append([]string(nil), snapshot.Aliases...),
 		SelectionMode:          snapshot.Manifest.SelectionMode,
+		DestinationDatabaseID:  dest.DatabaseID,
 		DestinationProject:     destCode,
 		DestinationProjectID:   dest.ProjectID,
 		DestinationAliases:     append([]string(nil), dest.Aliases...),
@@ -1126,7 +1145,7 @@ func allocateImportNumbers(
 	targets []storage.TransferTarget,
 	destNextNumber int64,
 	preserveNumbers bool,
-) importAllocation {
+) (importAllocation, error) {
 	sourceToDestPellet := make(map[int64]int64, len(pellets))
 	sourceToDestAll := make(map[int64]int64, len(pellets))
 	destToSource := make(map[int64]int64, len(pellets))
@@ -1158,6 +1177,35 @@ func allocateImportNumbers(
 		}
 		return 0
 	})
+
+	if !preserveNumbers {
+		if destNextNumber <= 0 {
+			return importAllocation{}, domain.NewError(
+				domain.Storage,
+				"invalid_destination_state",
+				fmt.Sprintf("destination project %q has invalid next_pellet_number=%d", destCode, destNextNumber),
+				map[string]any{
+					"destination_project": destCode,
+					"next_pellet_number":  destNextNumber,
+				},
+			)
+		}
+		requested := int64(len(items))
+		available := math.MaxInt64 - destNextNumber
+		if requested > available {
+			return importAllocation{}, domain.NewError(
+				domain.Conflict,
+				"pellet_number_exhausted",
+				fmt.Sprintf("destination project %q cannot allocate %d pellet number(s) from next_pellet_number=%d without overflowing int64", destCode, requested, destNextNumber),
+				map[string]any{
+					"destination_project": destCode,
+					"next_pellet_number":  destNextNumber,
+					"requested_count":     requested,
+					"available_capacity":  available,
+				},
+			)
+		}
+	}
 
 	reservations := make([]storage.ImportReservation, 0, len(missingSet))
 	nextNum := destNextNumber
@@ -1194,7 +1242,7 @@ func allocateImportNumbers(
 		destToSource:       destToSource,
 		reservations:       reservations,
 		nextNumberAfter:    nextAfter,
-	}
+	}, nil
 }
 
 func resolveImportGroups(
@@ -1731,11 +1779,14 @@ func computeImportPlanToken(
 		Version                int                           `json:"version"`
 		FileDigest             string                        `json:"file_digest"`
 		ExportUUID             string                        `json:"export_uuid"`
+		DestinationDatabaseID  string                        `json:"destination_database_id"`
 		DestinationProjectID   int64                         `json:"destination_project_id"`
 		DestinationProject     string                        `json:"destination_project"`
 		NextPelletNumberBefore int64                         `json:"next_pellet_number_before"`
 		NextPelletNumberAfter  int64                         `json:"next_pellet_number_after"`
 		PreserveEmptyCounts    *[2]int                       `json:"preserve_empty_counts,omitempty"`
+		ExistingMaxPriority    *int64                        `json:"existing_max_priority"`
+		Queue                  storage.ImportQueuePlan       `json:"queue"`
 		Options                storage.ImportResolvedOptions `json:"options"`
 		Reservations           []storage.ImportReservation   `json:"reservations"`
 		Groups                 []tokenGroup                  `json:"groups"`
@@ -1746,10 +1797,13 @@ func computeImportPlanToken(
 		Version:                1,
 		FileDigest:             plan.FileDigest,
 		ExportUUID:             plan.ExportUUID,
+		DestinationDatabaseID:  plan.DestinationDatabaseID,
 		DestinationProjectID:   plan.DestinationProjectID,
 		DestinationProject:     plan.DestinationProject,
 		NextPelletNumberBefore: plan.NextPelletNumberBefore,
 		NextPelletNumberAfter:  plan.NextPelletNumberAfter,
+		ExistingMaxPriority:    dest.ExistingMaxPriority,
+		Queue:                  plan.Queue,
 		Options:                plan.Options,
 		Reservations:           plan.Reservations,
 		Groups:                 tGroups,

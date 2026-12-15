@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -663,11 +664,17 @@ func TestImportPreviewCheckpointsLifecycleQueueAndMissingTargetRejection(t *test
 	}
 
 	// Also verify internal reservation allocator keeps distinct missing target reservations in ascending order & preserve mode.
-	allocDefault := allocateImportNumbers("api", "core", missingSnap.Manifest, missingSnap.Pellets, missingSnap.Targets, 10, false)
+	allocDefault, err := allocateImportNumbers("api", "core", missingSnap.Manifest, missingSnap.Pellets, missingSnap.Targets, 10, false)
+	if err != nil {
+		t.Fatalf("allocateImportNumbers default: %v", err)
+	}
 	if len(allocDefault.reservations) != 1 || allocDefault.reservations[0].SourceID != "api-1" || allocDefault.reservations[0].DestinationID != "core-10" {
 		t.Fatalf("unexpected default reservation: %+v", allocDefault.reservations)
 	}
-	allocPreserve := allocateImportNumbers("api", "core", missingSnap.Manifest, missingSnap.Pellets, missingSnap.Targets, 1, true)
+	allocPreserve, err := allocateImportNumbers("api", "core", missingSnap.Manifest, missingSnap.Pellets, missingSnap.Targets, 1, true)
+	if err != nil {
+		t.Fatalf("allocateImportNumbers preserve: %v", err)
+	}
 	if len(allocPreserve.reservations) != 1 || allocPreserve.reservations[0].DestinationID != "core-1" || allocPreserve.nextNumberAfter != *missingSnap.Manifest.NextPelletNumber {
 		t.Fatalf("unexpected preserve reservation: %+v", allocPreserve)
 	}
@@ -708,6 +715,7 @@ func TestImportPreviewFieldSizeValidationAfterSubstitution(t *testing.T) {
 		}},
 	}
 	dest := storage.ImportDestinationState{
+		DatabaseID:       "22222222-2222-4222-8222-222222222222",
 		ProjectID:        1,
 		ProjectCode:      "longproject",
 		NextPelletNumber: 1,
@@ -880,5 +888,250 @@ func TestImportPreviewCrossProjectOmittedCollisionAndTokenBindings(t *testing.T)
 	}
 	if previewAfterEdit.PlanToken == preview.PlanToken {
 		t.Fatalf("plan token must change when omitted reference matched row changes")
+	}
+}
+
+func TestImportPreviewTokenBindsDatabaseIdentity(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir()
+	srcDB := filepath.Join(dir, "src.db")
+	dstDB1 := filepath.Join(dir, "dst1.db")
+	dstDB2 := filepath.Join(dir, "dst2.db")
+
+	srcProj := registerTestProject(t, srcDB, "api")
+	srcPellets := openTestPelletRepo(t, srcDB)
+	if _, err := srcPellets.CreatePellet(ctx, srcProj, storage.NewPellet{
+		Title:       "Portable task",
+		Description: "See https://example.com/?q='api-1' and docs/(api-1).md and api-1.",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	snap := exportProjectToFile(t, srcDB, "api", storage.ExportSelection{All: true}, filepath.Join(dir, "id.sqlite"))
+
+	// Create two independent destination databases with identical project_id (1),
+	// code ("core"), next_pellet_number (1), and zero rows.
+	registerTestProject(t, dstDB1, "core")
+	registerTestProject(t, dstDB2, "core")
+
+	plan1, err := planImportFromDB(t, dstDB1, "core", snap, storage.ImportOptions{})
+	if err != nil {
+		t.Fatalf("plan1: %v", err)
+	}
+	plan2, err := planImportFromDB(t, dstDB2, "core", snap, storage.ImportOptions{})
+	if err != nil {
+		t.Fatalf("plan2: %v", err)
+	}
+	if !plan1.Applicable || !plan2.Applicable || plan1.PlanToken == "" || plan2.PlanToken == "" {
+		t.Fatalf("expected applicable plans with tokens: p1=%+v p2=%+v", plan1.Conflicts, plan2.Conflicts)
+	}
+	if plan1.DestinationProjectID != plan2.DestinationProjectID || plan1.DestinationProject != plan2.DestinationProject {
+		t.Fatalf("test setup expected identical project_id and code: (%d,%q) vs (%d,%q)",
+			plan1.DestinationProjectID, plan1.DestinationProject, plan2.DestinationProjectID, plan2.DestinationProject)
+	}
+	if plan1.DestinationDatabaseID == "" || plan2.DestinationDatabaseID == "" || plan1.DestinationDatabaseID == plan2.DestinationDatabaseID {
+		t.Fatalf("expected distinct non-empty destination database IDs, got %q vs %q", plan1.DestinationDatabaseID, plan2.DestinationDatabaseID)
+	}
+	if plan1.PlanToken == plan2.PlanToken {
+		t.Fatalf("independent databases produced identical plan token %q", plan1.PlanToken)
+	}
+
+	// Also verify the protected URL apostrophe and parenthesized path stayed untouched in the preview rewrite.
+	rewritten := plan1.PlannedPellets[0].RewrittenDesc
+	wantRewritten := "See https://example.com/?q='api-1' and docs/(api-1).md and core-1."
+	if rewritten != wantRewritten {
+		t.Fatalf("rewritten description = %q, want %q", rewritten, wantRewritten)
+	}
+}
+
+func TestImportPreviewTokenBindsQueuePlanningAndLifecycleState(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir()
+	srcDB := filepath.Join(dir, "src.db")
+	dstDB := filepath.Join(dir, "dst.db")
+
+	srcProj := registerTestProject(t, srcDB, "api")
+	srcPellets := openTestPelletRepo(t, srcDB)
+	if _, err := srcPellets.CreatePellet(ctx, srcProj, storage.NewPellet{Title: "Incoming active"}); err != nil {
+		t.Fatal(err)
+	}
+	snap := exportProjectToFile(t, srcDB, "api", storage.ExportSelection{All: true}, filepath.Join(dir, "queue.sqlite"))
+
+	dstProj := registerTestProject(t, dstDB, "core")
+	dstPellets := openTestPelletRepo(t, dstDB)
+	p1, err := dstPellets.CreatePellet(ctx, dstProj, storage.NewPellet{Title: "Unreferenced active 1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p2, err := dstPellets.CreatePellet(ctx, dstProj, storage.NewPellet{Title: "Unreferenced active 2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	planOpen, err := planImportFromDB(t, dstDB, "core", snap, storage.ImportOptions{})
+	if err != nil {
+		t.Fatalf("planOpen: %v", err)
+	}
+	if !planOpen.Applicable || planOpen.Queue.ExistingActiveCount != 2 || planOpen.Queue.RebalanceRequired {
+		t.Fatalf("unexpected initial plan: queue=%+v", planOpen.Queue)
+	}
+
+	// 1. Closing an unreferenced non-tail pellet changes existing_active_count (2 -> 1) and must invalidate token.
+	if _, err := dstPellets.TransitionPellet(ctx, dstProj, p1.Reference, storage.PelletLifecycleRequest{Operation: storage.PelletClose}); err != nil {
+		t.Fatal(err)
+	}
+	planAfterClose, err := planImportFromDB(t, dstDB, "core", snap, storage.ImportOptions{})
+	if err != nil {
+		t.Fatalf("planAfterClose: %v", err)
+	}
+	if planAfterClose.Queue.ExistingActiveCount != 1 {
+		t.Fatalf("expected existing_active_count=1 after close, got %+v", planAfterClose.Queue)
+	}
+	if planAfterClose.PlanToken == planOpen.PlanToken {
+		t.Fatalf("plan token must change when unreferenced destination pellet is closed")
+	}
+
+	// 2. Raising max priority near MaxInt64 changes rebalance_required (false -> true) without changing active count,
+	// and must invalidate token.
+	if _, err := dstPellets.db.ExecContext(ctx,
+		`UPDATE pellets SET priority = ? WHERE project_id = ? AND number = ?`,
+		int64(math.MaxInt64-domain.PelletPriorityStride+1), dstProj.Project.ID, p2.Reference.Number,
+	); err != nil {
+		t.Fatal(err)
+	}
+	planRebalance, err := planImportFromDB(t, dstDB, "core", snap, storage.ImportOptions{})
+	if err != nil {
+		t.Fatalf("planRebalance: %v", err)
+	}
+	if planRebalance.Queue.ExistingActiveCount != 1 || !planRebalance.Queue.RebalanceRequired {
+		t.Fatalf("expected existing_active_count=1 and rebalance_required=true, got %+v", planRebalance.Queue)
+	}
+	if planRebalance.PlanToken == planAfterClose.PlanToken {
+		t.Fatalf("plan token must change when queue rebalance state / max priority changes")
+	}
+
+	// 3. Closing the high-priority tail pellet drops existing_active_count (1 -> 0) and clears rebalance_required,
+	// producing a distinct token again.
+	if _, err := dstPellets.TransitionPellet(ctx, dstProj, p2.Reference, storage.PelletLifecycleRequest{Operation: storage.PelletClose}); err != nil {
+		t.Fatal(err)
+	}
+	planAllClosed, err := planImportFromDB(t, dstDB, "core", snap, storage.ImportOptions{})
+	if err != nil {
+		t.Fatalf("planAllClosed: %v", err)
+	}
+	if planAllClosed.Queue.ExistingActiveCount != 0 || planAllClosed.Queue.RebalanceRequired {
+		t.Fatalf("expected existing_active_count=0 and rebalance_required=false, got %+v", planAllClosed.Queue)
+	}
+	if planAllClosed.PlanToken == planRebalance.PlanToken || planAllClosed.PlanToken == planAfterClose.PlanToken || planAllClosed.PlanToken == planOpen.PlanToken {
+		t.Fatalf("plan token must reflect queue lifecycle transitions")
+	}
+
+	// 4. Reopening an unreferenced pellet changes existing_active_count (0 -> 1) and must invalidate token.
+	if _, err := dstPellets.TransitionPellet(ctx, dstProj, p1.Reference, storage.PelletLifecycleRequest{Operation: storage.PelletReopen}); err != nil {
+		t.Fatal(err)
+	}
+	planReopened, err := planImportFromDB(t, dstDB, "core", snap, storage.ImportOptions{})
+	if err != nil {
+		t.Fatalf("planReopened: %v", err)
+	}
+	if planReopened.Queue.ExistingActiveCount != 1 {
+		t.Fatalf("expected existing_active_count=1 after reopen, got %+v", planReopened.Queue)
+	}
+	if planReopened.PlanToken == planAllClosed.PlanToken {
+		t.Fatalf("plan token must change when unreferenced destination pellet is reopened")
+	}
+}
+
+func TestImportPreviewRejectsExhaustedNumberAllocation(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	now := time.Date(2026, 12, 15, 1, 0, 0, 0, time.UTC)
+
+	makeSnap := func(count int) storage.TransferSnapshot {
+		nextNum := int64(count + 1)
+		pellets := make([]storage.TransferPellet, count)
+		for i := range count {
+			rank := int64(i + 1)
+			pellets[i] = storage.TransferPellet{
+				SourceNumber: int64(i + 1),
+				Kind:         domain.PelletOrdinary,
+				Title:        "Task",
+				Status:       domain.PelletOpen,
+				ActiveRank:   &rank,
+				CreatedAt:    now,
+				UpdatedAt:    now,
+			}
+		}
+		return storage.TransferSnapshot{
+			Digest: strings.Repeat("b", 64),
+			Manifest: storage.TransferManifest{
+				ExportUUID:       "11111111-1111-4111-8111-111111111112",
+				FormatVersion:    storage.TransferFormatVersion,
+				ExportedAt:       now,
+				SourceCode:       "api",
+				SelectionMode:    storage.TransferSelectionAll,
+				NextPelletNumber: &nextNum,
+			},
+			Groups:  []storage.TransferGroup{{GroupKey: 1, Name: "empty"}},
+			Pellets: pellets,
+		}
+	}
+
+	destAt := func(nextNum int64) storage.ImportDestinationState {
+		return storage.ImportDestinationState{
+			DatabaseID:       "33333333-3333-4333-8333-333333333333",
+			ProjectID:        1,
+			ProjectCode:      "core",
+			NextPelletNumber: nextNum,
+		}
+	}
+
+	// 1. next_pellet_number = MaxInt64 + 1 incoming pellet must be rejected (would wrap counter negative).
+	if _, err := BuildImportPlan(makeSnap(1), destAt(math.MaxInt64), storage.ImportOptions{}); domain.PublicError(err).Code != "pellet_number_exhausted" {
+		t.Fatalf("MaxInt64 + 1 pellet err = %v, want pellet_number_exhausted", err)
+	}
+
+	// 2. next_pellet_number = MaxInt64 - 1 + 2 incoming pellets must be rejected.
+	if _, err := BuildImportPlan(makeSnap(2), destAt(math.MaxInt64-1), storage.ImportOptions{}); domain.PublicError(err).Code != "pellet_number_exhausted" {
+		t.Fatalf("MaxInt64-1 + 2 pellets err = %v, want pellet_number_exhausted", err)
+	}
+
+	// 3. Boundary success: next_pellet_number = MaxInt64 - 1 + 1 incoming pellet allocates MaxInt64-1 and ends at MaxInt64.
+	planEdge, err := BuildImportPlan(makeSnap(1), destAt(math.MaxInt64-1), storage.ImportOptions{})
+	if err != nil {
+		t.Fatalf("MaxInt64-1 + 1 pellet unexpected err: %v", err)
+	}
+	if !planEdge.Applicable || planEdge.PlanToken == "" || planEdge.IDMap[0].DestinationNumber != math.MaxInt64-1 || planEdge.NextPelletNumberAfter != math.MaxInt64 {
+		t.Fatalf("unexpected boundary plan: applicable=%v nextAfter=%d idMap=%+v", planEdge.Applicable, planEdge.NextPelletNumberAfter, planEdge.IDMap)
+	}
+
+	// 4. Boundary success: next_pellet_number = MaxInt64 + 0 incoming pellets (empty group only) needs no allocation.
+	planZero, err := BuildImportPlan(makeSnap(0), destAt(math.MaxInt64), storage.ImportOptions{})
+	if err != nil {
+		t.Fatalf("MaxInt64 + 0 pellets unexpected err: %v", err)
+	}
+	if !planZero.Applicable || planZero.PlanToken == "" || planZero.NextPelletNumberAfter != math.MaxInt64 {
+		t.Fatalf("unexpected zero-pellet boundary plan: applicable=%v nextAfter=%d", planZero.Applicable, planZero.NextPelletNumberAfter)
+	}
+
+	// 5. End-to-end against a real SQLite destination database with next_pellet_number = MaxInt64.
+	dir := t.TempDir()
+	srcDB := filepath.Join(dir, "src.db")
+	dstDB := filepath.Join(dir, "dst.db")
+	srcProj := registerTestProject(t, srcDB, "api")
+	srcPellets := openTestPelletRepo(t, srcDB)
+	if _, err := srcPellets.CreatePellet(ctx, srcProj, storage.NewPellet{Title: "One pellet"}); err != nil {
+		t.Fatal(err)
+	}
+	snap := exportProjectToFile(t, srcDB, "api", storage.ExportSelection{All: true}, filepath.Join(dir, "one.sqlite"))
+
+	dstProj := registerTestProject(t, dstDB, "core")
+	dstPellets := openTestPelletRepo(t, dstDB)
+	if _, err := dstPellets.db.ExecContext(ctx, `UPDATE projects SET next_pellet_number = ? WHERE project_id = ?`, int64(math.MaxInt64), dstProj.Project.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := planImportFromDB(t, dstDB, "core", snap, storage.ImportOptions{}); domain.PublicError(err).Code != "pellet_number_exhausted" {
+		t.Fatalf("real DB MaxInt64 + 1 pellet err = %v, want pellet_number_exhausted", err)
 	}
 }
