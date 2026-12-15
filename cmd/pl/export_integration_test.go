@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -138,6 +140,66 @@ func TestCompiledExportEndToEndIsolationAndAtomicPublication(t *testing.T) {
 	}
 	if len(wholeSnap.Groups) != 3 || len(wholeSnap.Pellets) != 4 {
 		t.Fatalf("whole snapshot counts: groups=%d pellets=%d", len(wholeSnap.Groups), len(wholeSnap.Pellets))
+	}
+}
+
+func TestCompiledExportRejectsOlderSchemaWithoutMigrating(t *testing.T) {
+	executable := buildFoundationExecutable(t)
+
+	repoDir := filepath.Join(t.TempDir(), "legacy-repo")
+	if err := os.MkdirAll(filepath.Join(repoDir, ".pellets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := foundationGitCommand(repoDir, "init", "-q"); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+
+	fixtureBytes, err := os.ReadFile(filepath.Join("..", "..", "internal", "storage", "sqlite", "testdata", "released-v26.db"))
+	if err != nil {
+		t.Fatalf("read released-v26.db fixture: %v", err)
+	}
+	dbPath := filepath.Join(repoDir, ".pellets", "pellets.db")
+	if err := os.WriteFile(dbPath, fixtureBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	outFile := filepath.Join(repoDir, "should-not-exist.sqlite")
+	for _, args := range [][]string{
+		{"--project", "demo", "export", outFile, "--all", "--dry-run"},
+		{"--project", "demo", "export", outFile, "--all"},
+	} {
+		res := runFoundationCLIWithBlockedStdin(t, executable, repoDir, args...)
+		if res.exit == 0 || !strings.Contains(res.stderr, `"code":"schema_version_unsupported"`) {
+			t.Fatalf("pl %v = %+v, want schema_version_unsupported error", args, res)
+		}
+		if _, statErr := os.Lstat(outFile); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("pl %v created output file: %v", args, statErr)
+		}
+		afterBytes, err := os.ReadFile(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(afterBytes, fixtureBytes) {
+			t.Fatalf("pl %v mutated legacy database bytes", args)
+		}
+		for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+			if _, statErr := os.Lstat(dbPath + suffix); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("pl %v created sidecar %q: %v", args, dbPath+suffix, statErr)
+			}
+		}
+	}
+
+	raw, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	var version int
+	if err := raw.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != 26 {
+		t.Fatalf("legacy database user_version = %d, want 26 (unmigrated)", version)
 	}
 }
 

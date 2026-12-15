@@ -549,8 +549,10 @@ pl [--project CODE] export FILE (--all | --group NAME ... | --pellet ID ...)
 ```
 
 - Project selection uses the current registered Git repository or global
-  `--project CODE` (canonical code or direct redirect). Export is strictly
-  read-only and never bootstraps a database or registers a workspace.
+  `--project CODE` (canonical code or direct redirect). Export opens the source
+  database through a read-only, `query_only=ON` connection, never bootstraps a
+  database or registers a workspace, never runs migrations, and rejects older,
+  newer, or tampered source schemas without modifying the source file.
 - An explicit selector is required:
   - `--all` exports every surviving pellet in every status, every group
     including empty groups, all source project aliases, and the project's

@@ -40,11 +40,156 @@ type TransferExporter struct {
 }
 
 func OpenTransferExporter(ctx context.Context, databasePath string) (*TransferExporter, error) {
-	db, err := Open(ctx, databasePath)
+	latest, err := validateMigrations(migrations)
+	if err != nil {
+		return nil, migrationError(err)
+	}
+	if latest != LatestSchemaVersion {
+		return nil, migrationError(fmt.Errorf(
+			"latest embedded migration is %d, but LatestSchemaVersion is %d",
+			latest, LatestSchemaVersion,
+		))
+	}
+
+	db, err := openLiveExportDB(ctx, databasePath, latest)
 	if err != nil {
 		return nil, err
 	}
 	return &TransferExporter{db: db}, nil
+}
+
+func openLiveExportDB(ctx context.Context, databasePath string, latest int) (*sql.DB, error) {
+	useReadOnlyMode := false
+	if walInfo, err := os.Stat(databasePath + "-wal"); err == nil && walInfo.Size() > 0 {
+		// An active or uncheckpointed WAL already exists; open with mode=ro so
+		// closing the exporter can never checkpoint WAL frames into the source.
+		useReadOnlyMode = true
+	}
+
+	if !useReadOnlyMode {
+		dsn, err := queryOnlyDataSourceName(databasePath)
+		if err != nil {
+			return nil, domain.WrapError(domain.Storage, "database_open_failed", "could not open database read-only", nil, err)
+		}
+		db, err := openVerifiedLiveExportDB(ctx, dsn, latest)
+		if err == nil {
+			return db, nil
+		}
+		if !shouldFallbackToReadOnlyMode(databasePath, err) {
+			return nil, err
+		}
+	}
+
+	roDSN, err := readOnlyDataSourceName(databasePath)
+	if err != nil {
+		return nil, domain.WrapError(domain.Storage, "database_open_failed", "could not open database read-only", nil, err)
+	}
+	return openVerifiedLiveExportDB(ctx, roDSN, latest)
+}
+
+func queryOnlyDataSourceName(databasePath string) (string, error) {
+	u, err := absoluteFileURL(databasePath)
+	if err != nil {
+		return "", err
+	}
+	query := u.Query()
+	query.Set("mode", "rw")
+	query.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", busyTimeoutMilliseconds))
+	query.Add("_pragma", "foreign_keys(ON)")
+	query.Add("_pragma", "query_only(ON)")
+	query.Add("_pragma", "trusted_schema(OFF)")
+	u.RawQuery = query.Encode()
+	return u.String(), nil
+}
+
+func shouldFallbackToReadOnlyMode(databasePath string, openErr error) bool {
+	if domain.PublicError(openErr).Code != "database_open_failed" {
+		return false
+	}
+	info, err := os.Stat(databasePath)
+	return err == nil && info.Mode().IsRegular()
+}
+
+func openVerifiedLiveExportDB(ctx context.Context, dsn string, latest int) (*sql.DB, error) {
+	db, err := sql.Open(driverName, dsn)
+	if err != nil {
+		return nil, domain.WrapError(domain.Storage, "database_open_failed", "could not open database read-only", nil, err)
+	}
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+
+	if err := verifyLiveExportDatabaseReadOnly(ctx, db, latest); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+func verifyLiveExportDatabaseReadOnly(ctx context.Context, db *sql.DB, latest int) error {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		if stable := stableDatabaseError("open export database connection", err); stable != nil {
+			return stable
+		}
+		return domain.WrapError(domain.Storage, "database_open_failed", "could not open database read-only", nil, err)
+	}
+	defer conn.Close()
+
+	runtimeChecks := []struct {
+		pragma string
+		want   int
+	}{
+		{pragma: "query_only", want: 1},
+		{pragma: "trusted_schema", want: 0},
+		{pragma: "foreign_keys", want: 1},
+		{pragma: "busy_timeout", want: busyTimeoutMilliseconds},
+	}
+	for _, check := range runtimeChecks {
+		var got int
+		if err := conn.QueryRowContext(ctx, "PRAGMA "+check.pragma).Scan(&got); err != nil {
+			return runtimeError("read PRAGMA "+check.pragma, err)
+		}
+		if got != check.want {
+			return runtimeError("verify PRAGMA "+check.pragma, fmt.Errorf("got %d, want %d", got, check.want))
+		}
+	}
+
+	if _, err := conn.ExecContext(ctx, "BEGIN"); err != nil {
+		return exportStorageError("begin schema inspection", err)
+	}
+	defer func() { _, _ = conn.ExecContext(context.Background(), "ROLLBACK") }()
+
+	version, err := currentSchemaVersion(ctx, conn)
+	if err != nil {
+		if stable := stableDatabaseError("read database schema version", err); stable != nil {
+			return stable
+		}
+		return domain.WrapError(domain.Storage, "database_open_failed", "could not verify database version", nil, err)
+	}
+	if err := validateSchemaVersion(version, latest); err != nil {
+		return err
+	}
+	if version != latest {
+		return domain.NewError(
+			domain.Storage,
+			"schema_version_unsupported",
+			"export requires the current database schema; upgrade the database before exporting",
+			map[string]any{"database_version": version, "supported_version": latest},
+		)
+	}
+	if err := verifyDatabaseIntegrity(ctx, conn); err != nil {
+		return err
+	}
+	if err := verifyCurrentSchema(ctx, conn, migrations, version, latest); err != nil {
+		return err
+	}
+	if err := verifyForeignKeys(ctx, conn); err != nil {
+		if stable := stableDatabaseError("verify foreign keys", err); stable != nil {
+			return stable
+		}
+		return databaseCorruptError("verify foreign keys", err)
+	}
+	return nil
 }
 
 func (exporter *TransferExporter) Close() error { return exporter.db.Close() }
@@ -1234,11 +1379,32 @@ func writeTransferSQLite(ctx context.Context, path string, snapshot storage.Tran
 	return nil
 }
 
-// ReadTransferFile opens path as untrusted data through a separate read-only
+type transferReadHooks struct {
+	afterStage func(stagedPath string) error
+}
+
+type stagedTransferFile struct {
+	dir    string
+	path   string
+	digest string
+}
+
+func (s stagedTransferFile) cleanup() {
+	if s.dir != "" {
+		_ = os.RemoveAll(s.dir)
+	}
+}
+
+// ReadTransferFile stages one private stable snapshot of path while hashing it,
+// opens that private snapshot as untrusted data through a separate read-only
 // SQLite connection, validates the SQLite header, standalone format, schema
 // contract, types, bounds, uniqueness, relationships, and domain invariants,
 // and returns the validated TransferSnapshot with its SHA-256 digest.
 func ReadTransferFile(ctx context.Context, path string) (storage.TransferSnapshot, error) {
+	return readTransferFile(ctx, path, transferReadHooks{})
+}
+
+func readTransferFile(ctx context.Context, path string, hooks transferReadHooks) (storage.TransferSnapshot, error) {
 	if path == "" {
 		return storage.TransferSnapshot{}, invalidTransferFile(path, "transfer file path is empty", nil)
 	}
@@ -1260,12 +1426,19 @@ func ReadTransferFile(ctx context.Context, path string) (storage.TransferSnapsho
 		}
 	}
 
-	digest, err := inspectTransferFileHeaderAndDigest(absolutePath)
+	stage, err := stageTransferFileSnapshot(absolutePath)
 	if err != nil {
 		return storage.TransferSnapshot{}, err
 	}
+	defer stage.cleanup()
 
-	dsn, err := transferReadOnlyDSN(absolutePath)
+	if hooks.afterStage != nil {
+		if err := hooks.afterStage(stage.path); err != nil {
+			return storage.TransferSnapshot{}, err
+		}
+	}
+
+	dsn, err := transferReadOnlyDSN(stage.path)
 	if err != nil {
 		return storage.TransferSnapshot{}, invalidTransferFile(absolutePath, "could not open transfer file", err)
 	}
@@ -1300,59 +1473,59 @@ func ReadTransferFile(ctx context.Context, path string) (storage.TransferSnapsho
 	if err != nil {
 		return storage.TransferSnapshot{}, err
 	}
-	snapshot.Digest = digest
+	snapshot.Digest = stage.digest
 	if err := ValidateTransferSnapshot(snapshot); err != nil {
 		return storage.TransferSnapshot{}, err
 	}
 	return snapshot, nil
 }
 
-func inspectTransferFileHeaderAndDigest(path string) (string, error) {
+func stageTransferFileSnapshot(path string) (stagedTransferFile, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return "", domain.NewError(domain.NotFound, "transfer_file_not_found", "transfer file was not found", map[string]any{"path": path})
+			return stagedTransferFile{}, domain.NewError(domain.NotFound, "transfer_file_not_found", "transfer file was not found", map[string]any{"path": path})
 		}
-		return "", invalidTransferFile(path, "could not open transfer file", err)
+		return stagedTransferFile{}, invalidTransferFile(path, "could not open transfer file", err)
 	}
 	defer file.Close()
 
 	info, err := file.Stat()
 	if err != nil {
-		return "", invalidTransferFile(path, "could not stat transfer file", err)
+		return stagedTransferFile{}, invalidTransferFile(path, "could not stat transfer file", err)
 	}
 	if !info.Mode().IsRegular() {
-		return "", invalidTransferFile(path, "transfer path is not a regular file", nil)
+		return stagedTransferFile{}, invalidTransferFile(path, "transfer path is not a regular file", nil)
 	}
 
 	var header [100]byte
 	n, readErr := io.ReadFull(file, header[:])
 	if readErr != nil {
 		if errors.Is(readErr, io.EOF) || errors.Is(readErr, io.ErrUnexpectedEOF) {
-			return "", invalidTransferFile(path, "file is too small to be a valid SQLite transfer database", readErr)
+			return stagedTransferFile{}, invalidTransferFile(path, "file is too small to be a valid SQLite transfer database", readErr)
 		}
-		return "", invalidTransferFile(path, "could not read transfer file header", readErr)
+		return stagedTransferFile{}, invalidTransferFile(path, "could not read transfer file header", readErr)
 	}
 	if string(header[:len(sqliteHeaderMagic)]) != sqliteHeaderMagic {
-		return "", invalidTransferFile(path, "file is not a SQLite 3 database", nil)
+		return stagedTransferFile{}, invalidTransferFile(path, "file is not a SQLite 3 database", nil)
 	}
 	if header[18] == 2 || header[19] == 2 {
-		return "", invalidTransferFile(path, "transfer file uses WAL mode; standalone rollback-journal SQLite file is required", nil)
+		return stagedTransferFile{}, invalidTransferFile(path, "transfer file uses WAL mode; standalone rollback-journal SQLite file is required", nil)
 	}
 	if header[18] != 1 || header[19] != 1 {
-		return "", invalidTransferFile(path, "transfer file uses an unsupported SQLite file format version", nil)
+		return stagedTransferFile{}, invalidTransferFile(path, "transfer file uses an unsupported SQLite file format version", nil)
 	}
 
 	appID := binary.BigEndian.Uint32(header[68:72])
 	userVersion := binary.BigEndian.Uint32(header[60:64])
 	if appID != storage.TransferApplicationID {
 		if appID == 0 && userVersion > 0 {
-			return "", invalidTransferFile(path, "file is not a Pellets transfer snapshot (appears to be a live database or foreign SQLite file)", nil)
+			return stagedTransferFile{}, invalidTransferFile(path, "file is not a Pellets transfer snapshot (appears to be a live database or foreign SQLite file)", nil)
 		}
-		return "", invalidTransferFile(path, "file is not a Pellets transfer snapshot", nil)
+		return stagedTransferFile{}, invalidTransferFile(path, "file is not a Pellets transfer snapshot", nil)
 	}
 	if userVersion != storage.TransferFormatVersion {
-		return "", domain.NewError(
+		return stagedTransferFile{}, domain.NewError(
 			domain.Storage,
 			"unsupported_transfer_format_version",
 			fmt.Sprintf("transfer format version %d is not supported (supported version: %d)", userVersion, storage.TransferFormatVersion),
@@ -1364,12 +1537,39 @@ func inspectTransferFileHeaderAndDigest(path string) (string, error) {
 		)
 	}
 
-	hasher := sha256.New()
-	_, _ = hasher.Write(header[:n])
-	if _, err := io.Copy(hasher, file); err != nil {
-		return "", invalidTransferFile(path, "could not read transfer file contents", err)
+	tempDir, err := os.MkdirTemp("", "pellets-transfer-read-*")
+	if err != nil {
+		return stagedTransferFile{}, invalidTransferFile(path, "could not create private transfer snapshot directory", err)
 	}
-	return hex.EncodeToString(hasher.Sum(nil)), nil
+	snapshotPath := filepath.Join(tempDir, "snapshot.sqlite")
+	dst, err := os.OpenFile(snapshotPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		_ = os.RemoveAll(tempDir)
+		return stagedTransferFile{}, invalidTransferFile(path, "could not create private transfer snapshot file", err)
+	}
+
+	hasher := sha256.New()
+	writer := io.MultiWriter(hasher, dst)
+	if _, err := writer.Write(header[:n]); err != nil {
+		_ = dst.Close()
+		_ = os.RemoveAll(tempDir)
+		return stagedTransferFile{}, invalidTransferFile(path, "could not stage transfer file header", err)
+	}
+	if _, err := io.Copy(writer, file); err != nil {
+		_ = dst.Close()
+		_ = os.RemoveAll(tempDir)
+		return stagedTransferFile{}, invalidTransferFile(path, "could not read transfer file contents", err)
+	}
+	if err := dst.Close(); err != nil {
+		_ = os.RemoveAll(tempDir)
+		return stagedTransferFile{}, invalidTransferFile(path, "could not finalize private transfer snapshot", err)
+	}
+
+	return stagedTransferFile{
+		dir:    tempDir,
+		path:   snapshotPath,
+		digest: hex.EncodeToString(hasher.Sum(nil)),
+	}, nil
 }
 
 func verifyTransferReadOnlyRuntime(ctx context.Context, conn *sql.Conn, path string) error {

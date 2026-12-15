@@ -3,13 +3,18 @@ package sqlite
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/binary"
+	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -817,6 +822,431 @@ func TestReadTransferFileRejectsUntrustedAndMalformedDatabases(t *testing.T) {
 			if err := ValidateTransferSnapshot(snap); err == nil {
 				t.Fatalf("%s: expected validation error, got nil", tc.name)
 			}
+		}
+	})
+}
+
+func TestOpenTransferExporterIsReadOnlyAndRejectsUnsupportedSchemas(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	assertDatabaseUnchanged := func(t *testing.T, path string, wantBytes []byte, wantVersion int) {
+		t.Helper()
+		gotBytes, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read database %q after export attempt: %v", path, err)
+		}
+		if !bytes.Equal(gotBytes, wantBytes) {
+			t.Fatalf("export mutated source database %q", path)
+		}
+		for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+			if _, err := os.Lstat(path + suffix); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("export left unexpected sidecar %q: %v", path+suffix, err)
+			}
+		}
+		raw := openRawDatabase(t, path)
+		defer raw.Close()
+		assertPragmaInt(t, raw, "user_version", wantVersion)
+	}
+
+	t.Run("rejects released older fixture without migrating", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "released-v26.db")
+		copyDatabaseFixture(t, path, "testdata/released-v26.db")
+		before, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		exporter, err := OpenTransferExporter(ctx, path)
+		if exporter != nil {
+			exporter.Close()
+			t.Fatal("OpenTransferExporter unexpectedly succeeded on schema v26")
+		}
+		assertDomainErrorCode(t, err, "schema_version_unsupported")
+		assertDatabaseUnchanged(t, path, before, 26)
+	})
+
+	t.Run("rejects previous WAL schema version without migrating", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "v27.db")
+		olderDB, err := openWithMigrations(ctx, path, migrations[:LatestSchemaVersion-1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := olderDB.Close(); err != nil {
+			t.Fatal(err)
+		}
+		before, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		exporter, err := OpenTransferExporter(ctx, path)
+		if exporter != nil {
+			exporter.Close()
+			t.Fatal("OpenTransferExporter unexpectedly succeeded on v27")
+		}
+		assertDomainErrorCode(t, err, "schema_version_unsupported")
+		assertDatabaseUnchanged(t, path, before, LatestSchemaVersion-1)
+	})
+
+	t.Run("rejects uninitialized version 0 database without migrating", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "empty.db")
+		raw := openRawDatabase(t, path)
+		if _, err := raw.Exec("CREATE TABLE dummy (id INTEGER PRIMARY KEY); DROP TABLE dummy;"); err != nil {
+			raw.Close()
+			t.Fatal(err)
+		}
+		if err := raw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		before, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		exporter, err := OpenTransferExporter(ctx, path)
+		if exporter != nil {
+			exporter.Close()
+			t.Fatal("OpenTransferExporter unexpectedly succeeded on version 0")
+		}
+		assertDomainErrorCode(t, err, "schema_version_unsupported")
+		assertDatabaseUnchanged(t, path, before, 0)
+	})
+
+	t.Run("rejects newer schema version unchanged", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "newer.db")
+		db := openTestDatabase(t, path)
+		if _, err := db.Exec("PRAGMA user_version = 999"); err != nil {
+			db.Close()
+			t.Fatal(err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		before, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		exporter, err := OpenTransferExporter(ctx, path)
+		if exporter != nil {
+			exporter.Close()
+			t.Fatal("OpenTransferExporter unexpectedly succeeded on newer schema")
+		}
+		assertDomainErrorCode(t, err, "schema_too_new")
+		assertDatabaseUnchanged(t, path, before, 999)
+	})
+
+	t.Run("rejects tampered schema claiming latest version", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "tampered.db")
+		db := openTestDatabase(t, path)
+		if _, err := db.Exec("CREATE TABLE rogue (id INTEGER PRIMARY KEY)"); err != nil {
+			db.Close()
+			t.Fatal(err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		before, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		exporter, err := OpenTransferExporter(ctx, path)
+		if exporter != nil {
+			exporter.Close()
+			t.Fatal("OpenTransferExporter unexpectedly succeeded on tampered schema")
+		}
+		assertDomainErrorCode(t, err, "schema_version_unsupported")
+		assertDatabaseUnchanged(t, path, before, LatestSchemaVersion)
+	})
+
+	t.Run("does not create missing database file", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "nonexistent.db")
+		exporter, err := OpenTransferExporter(ctx, path)
+		if exporter != nil {
+			exporter.Close()
+			t.Fatal("OpenTransferExporter unexpectedly succeeded on missing path")
+		}
+		assertDomainErrorCode(t, err, "database_open_failed")
+		if _, statErr := os.Lstat(path); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("missing database path was created: %v", statErr)
+		}
+	})
+
+	t.Run("enforces query_only and sees live WAL commits without writing", func(t *testing.T) {
+		f, pellets, _ := groupFixture(t)
+		if _, err := pellets.CreatePellet(ctx, f.main, storage.NewPellet{Title: "Live WAL task"}); err != nil {
+			t.Fatal(err)
+		}
+
+		observer := f.open(t)
+		defer observer.Close()
+		beforeDataVersion := queryDataVersion(t, observer.db)
+
+		exporter, err := OpenTransferExporter(ctx, f.path)
+		if err != nil {
+			t.Fatalf("OpenTransferExporter on live WAL db: %v", err)
+		}
+		defer exporter.Close()
+
+		assertPragmaInt(t, exporter.db, "query_only", 1)
+		if _, err := exporter.db.Exec("UPDATE pellets SET title = 'forbidden'"); err == nil {
+			t.Fatal("query-only exporter unexpectedly allowed UPDATE")
+		}
+		if _, err := exporter.db.Exec("PRAGMA user_version = 1"); err == nil {
+			t.Fatal("query-only exporter unexpectedly allowed PRAGMA user_version write")
+		}
+
+		plan, err := exporter.PlanExport(ctx, storage.ExportProjectSelector{Code: f.main.Project.Code}, storage.ExportSelection{All: true})
+		if err != nil {
+			t.Fatalf("PlanExport on live WAL db: %v", err)
+		}
+		if len(plan.Snapshot.Pellets) != 1 || plan.Snapshot.Pellets[0].Title != "Live WAL task" {
+			t.Fatalf("unexpected exported pellets: %+v", plan.Snapshot.Pellets)
+		}
+		if after := queryDataVersion(t, observer.db); after != beforeDataVersion {
+			t.Fatalf("read-only export changed source data_version from %d to %d", beforeDataVersion, after)
+		}
+	})
+
+	t.Run("reads cleanly closed read-only file", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("POSIX file mode test")
+		}
+		f := newPelletRepositoryFixture(t)
+		repo := f.open(t)
+		if _, err := repo.CreatePellet(ctx, f.main, storage.NewPellet{Title: "Read-only file task"}); err != nil {
+			repo.Close()
+			t.Fatal(err)
+		}
+		if err := repo.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(f.path, 0o444); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(f.path, 0o600) })
+
+		exporter, err := OpenTransferExporter(ctx, f.path)
+		if err != nil {
+			t.Fatalf("OpenTransferExporter on 0444 db: %v", err)
+		}
+		defer exporter.Close()
+		plan, err := exporter.PlanExport(ctx, storage.ExportProjectSelector{Code: f.main.Project.Code}, storage.ExportSelection{All: true})
+		if err != nil {
+			t.Fatalf("PlanExport on 0444 db: %v", err)
+		}
+		if len(plan.Snapshot.Pellets) != 1 || plan.Snapshot.Pellets[0].Title != "Read-only file task" {
+			t.Fatalf("unexpected pellets from 0444 db: %+v", plan.Snapshot.Pellets)
+		}
+	})
+}
+
+func TestReadTransferFileHashesAndValidatesOneStableSnapshot(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	sha256File := func(t *testing.T, path string) string {
+		t.Helper()
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(raw)
+		return hex.EncodeToString(sum[:])
+	}
+
+	writeSnapshotFile := func(t *testing.T, path, exportUUID, title string) string {
+		t.Helper()
+		now := time.Now().UTC().Truncate(time.Millisecond)
+		snap := storage.TransferSnapshot{
+			Manifest: storage.TransferManifest{
+				ExportUUID:       exportUUID,
+				FormatVersion:    storage.TransferFormatVersion,
+				ExportedAt:       now,
+				SourceCode:       "api",
+				SelectionMode:    storage.TransferSelectionAll,
+				NextPelletNumber: int64Ptr(2),
+			},
+			Aliases: []string{},
+			Groups:  []storage.TransferGroup{},
+			Pellets: []storage.TransferPellet{
+				{
+					SourceNumber: 1,
+					Kind:         domain.PelletOrdinary,
+					Title:        title,
+					Status:       domain.PelletOpen,
+					ActiveRank:   int64Ptr(1),
+					CreatedAt:    now,
+					UpdatedAt:    now,
+				},
+			},
+			Targets: []storage.TransferTarget{},
+		}
+		if _, err := WriteTransferFile(ctx, path, snap); err != nil {
+			t.Fatal(err)
+		}
+		return sha256File(t, path)
+	}
+
+	const (
+		uuidA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+		uuidB = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+	)
+
+	t.Run("replacing path after hashing returns file A contents with file A digest", func(t *testing.T) {
+		dir := t.TempDir()
+		targetPath := filepath.Join(dir, "transfer.sqlite")
+		replacementPath := filepath.Join(dir, "replacement.sqlite")
+
+		digestA := writeSnapshotFile(t, targetPath, uuidA, "Snapshot A")
+		digestB := writeSnapshotFile(t, replacementPath, uuidB, "Snapshot B")
+		if digestA == digestB {
+			t.Fatal("expected distinct digests for snapshot A and snapshot B")
+		}
+
+		var observedStagedPath string
+		loaded, err := readTransferFile(ctx, targetPath, transferReadHooks{
+			afterStage: func(stagedPath string) error {
+				observedStagedPath = stagedPath
+				if stagedPath == targetPath {
+					t.Fatalf("staged snapshot path must be private and distinct from %q", targetPath)
+				}
+				return os.Rename(replacementPath, targetPath)
+			},
+		})
+		if err != nil {
+			t.Fatalf("readTransferFile during replacement race: %v", err)
+		}
+		if loaded.Digest != digestA {
+			t.Fatalf("digest = %q, want file A digest %q", loaded.Digest, digestA)
+		}
+		if loaded.Manifest.ExportUUID != uuidA {
+			t.Fatalf("export_uuid = %q, want file A UUID %q (digest/content mismatch!)", loaded.Manifest.ExportUUID, uuidA)
+		}
+		if len(loaded.Pellets) != 1 || loaded.Pellets[0].Title != "Snapshot A" {
+			t.Fatalf("pellets = %+v, want Snapshot A", loaded.Pellets)
+		}
+		// Private staged copy must be cleaned up after return.
+		if _, statErr := os.Lstat(observedStagedPath); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("private staged file %q was not cleaned up: %v", observedStagedPath, statErr)
+		}
+		if _, statErr := os.Lstat(filepath.Dir(observedStagedPath)); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("private staged directory %q was not cleaned up: %v", filepath.Dir(observedStagedPath), statErr)
+		}
+
+		// Subsequent read now observes file B with file B's digest.
+		after, err := ReadTransferFile(ctx, targetPath)
+		if err != nil {
+			t.Fatalf("ReadTransferFile after replacement: %v", err)
+		}
+		if after.Digest != digestB || after.Manifest.ExportUUID != uuidB || after.Pellets[0].Title != "Snapshot B" {
+			t.Fatalf("subsequent read = (%q, %q, %+v), want file B (%q, %q)", after.Digest, after.Manifest.ExportUUID, after.Pellets, digestB, uuidB)
+		}
+	})
+
+	t.Run("unlinking path after staging still validates stable snapshot", func(t *testing.T) {
+		dir := t.TempDir()
+		targetPath := filepath.Join(dir, "vanish.sqlite")
+		digestA := writeSnapshotFile(t, targetPath, uuidA, "Snapshot A")
+
+		loaded, err := readTransferFile(ctx, targetPath, transferReadHooks{
+			afterStage: func(string) error {
+				return os.Remove(targetPath)
+			},
+		})
+		if err != nil {
+			t.Fatalf("readTransferFile after unlink: %v", err)
+		}
+		if loaded.Digest != digestA || loaded.Manifest.ExportUUID != uuidA {
+			t.Fatalf("loaded = (%q, %q), want (%q, %q)", loaded.Digest, loaded.Manifest.ExportUUID, digestA, uuidA)
+		}
+	})
+
+	t.Run("concurrent atomic replacements never mix digest and contents", func(t *testing.T) {
+		dir := t.TempDir()
+		srcA := filepath.Join(dir, "srcA.sqlite")
+		srcB := filepath.Join(dir, "srcB.sqlite")
+		targetPath := filepath.Join(dir, "live.sqlite")
+
+		digestA := writeSnapshotFile(t, srcA, uuidA, "Snapshot A")
+		digestB := writeSnapshotFile(t, srcB, uuidB, "Snapshot B")
+		bytesA, err := os.ReadFile(srcA)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bytesB, err := os.ReadFile(srcB)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(targetPath, bytesA, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		var stop atomic.Bool
+		var swapWG sync.WaitGroup
+		swapWG.Add(1)
+		go func() {
+			defer swapWG.Done()
+			useB := true
+			for i := 0; !stop.Load(); i++ {
+				payload := bytesA
+				if useB {
+					payload = bytesB
+				}
+				useB = !useB
+				tmp := filepath.Join(dir, "swap.tmp")
+				if err := os.WriteFile(tmp, payload, 0o600); err != nil {
+					continue
+				}
+				_ = os.Rename(tmp, targetPath)
+			}
+		}()
+
+		const readers = 4
+		const readsPerWorker = 15
+		errCh := make(chan error, readers*readsPerWorker)
+		var readWG sync.WaitGroup
+		for range readers {
+			readWG.Add(1)
+			go func() {
+				defer readWG.Done()
+				for range readsPerWorker {
+					snap, readErr := ReadTransferFile(ctx, targetPath)
+					if readErr != nil {
+						// Windows rename over an open target may transiently fail; on POSIX atomic rename never fails.
+						if runtime.GOOS == "windows" {
+							continue
+						}
+						errCh <- readErr
+						return
+					}
+					switch snap.Manifest.ExportUUID {
+					case uuidA:
+						if snap.Digest != digestA || len(snap.Pellets) != 1 || snap.Pellets[0].Title != "Snapshot A" {
+							errCh <- errors.New("snapshot A returned with mismatched digest or title")
+							return
+						}
+					case uuidB:
+						if snap.Digest != digestB || len(snap.Pellets) != 1 || snap.Pellets[0].Title != "Snapshot B" {
+							errCh <- errors.New("snapshot B returned with mismatched digest or title")
+							return
+						}
+					default:
+						errCh <- errors.New("unexpected snapshot UUID")
+						return
+					}
+				}
+			}()
+		}
+		readWG.Wait()
+		stop.Store(true)
+		swapWG.Wait()
+		close(errCh)
+
+		for err := range errCh {
+			t.Fatal(err)
 		}
 	})
 }

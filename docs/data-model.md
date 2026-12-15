@@ -789,12 +789,15 @@ Transfer readers treat every input file as untrusted data:
 
 - Reject missing paths, non-regular files, and any file accompanied by `-wal`,
   `-shm`, or `-journal` companions.
-- Inspect the SQLite header before opening: require standard SQLite 3 magic,
-  rollback-journal format version (`1`, rejecting WAL mode), `application_id = 0x504C5452`
+- Inspect the SQLite header and stream one private temporary snapshot copy while
+  computing its SHA-256 digest: require standard SQLite 3 magic, rollback-journal
+  format version (`1`, rejecting WAL mode), `application_id = 0x504C5452`
   (rejecting live Pellets databases and foreign SQLite files), and supported
   `user_version = 1`.
-- Open a separate read-only connection (`mode=ro&immutable=1`, `query_only=ON`,
-  `trusted_schema=OFF`, `foreign_keys=ON`).
+- Open that private snapshot through a separate read-only connection
+  (`mode=ro&immutable=1`, `query_only=ON`, `trusted_schema=OFF`,
+  `foreign_keys=ON`) so the returned digest and validated contents always come
+  from the same immutable bytes even if the input path is replaced concurrently.
 - Compare `sqlite_schema` against the exact canonical format-v1 schema before
   running integrity or table queries, rejecting triggers, views, virtual tables,
   and unexpected or altered tables and indexes.
