@@ -1556,6 +1556,8 @@ func assertSchemaObjects(t *testing.T, db *sql.DB) {
 		"review_checkpoint_scope_history",
 		"review_checkpoint_targets",
 		"settings",
+		"transfer_import_receipts",
+		"transfer_reserved_target_numbers",
 	}
 	wantIndexes := []string{
 		"memories_project_approval_idx",
@@ -1565,6 +1567,7 @@ func assertSchemaObjects(t *testing.T, db *sql.DB) {
 		"pellets_group_record_idx",
 		"pellets_workspace_in_progress_idx",
 		"project_code_redirects_project_idx",
+		"transfer_import_receipts_project_uuid_idx",
 	}
 	assertObjectNames(t, db, "table", wantTables)
 	assertObjectNames(t, db, "index", wantIndexes)
@@ -1576,6 +1579,8 @@ func assertSchemaObjects(t *testing.T, db *sql.DB) {
 		"pellets_group_name_update",
 		"pellets_implementation_revision",
 		"pellets_kind_immutable",
+		"pellets_not_reserved_number",
+		"pellets_not_reserved_number_update",
 		"project_code_redirects_canonical_namespace_insert",
 		"project_code_redirects_canonical_namespace_update",
 		"projects_code_redirect_namespace_insert",
@@ -1585,6 +1590,10 @@ func assertSchemaObjects(t *testing.T, db *sql.DB) {
 		"review_checkpoint_removal_restored",
 		"review_checkpoint_target_kind",
 		"review_checkpoint_targets_immutable",
+		"transfer_import_receipts_immutable",
+		"transfer_import_receipts_uuid_digest",
+		"transfer_reserved_target_numbers_immutable",
+		"transfer_reserved_target_numbers_insert",
 	})
 }
 
@@ -1617,7 +1626,7 @@ func assertObjectNames(t *testing.T, db *sql.DB, objectType string, want []strin
 
 func assertStrictTables(t *testing.T, db *sql.DB) {
 	t.Helper()
-	want := []string{"application_metadata", "groups", "memories", "pellet_add_requests", "pellets", "project_code_redirects", "project_workspaces", "projects", "review_checkpoint_removals", "review_checkpoint_scope_history", "review_checkpoint_targets", "settings"}
+	want := []string{"application_metadata", "groups", "memories", "pellet_add_requests", "pellets", "project_code_redirects", "project_workspaces", "projects", "review_checkpoint_removals", "review_checkpoint_scope_history", "review_checkpoint_targets", "settings", "transfer_import_receipts", "transfer_reserved_target_numbers"}
 	rows, err := db.Query("PRAGMA table_list")
 	if err != nil {
 		t.Fatal(err)

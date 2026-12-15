@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"math"
 
 	"pellets/internal/domain"
 	"pellets/internal/storage"
@@ -181,7 +182,9 @@ func (writer *WebWriter) RestoreWebCheckpoint(ctx context.Context, project stora
 		}
 		// If both original neighbors disappeared, use the nearest remaining
 		// priority at or after the old position, otherwise the current tail.
-		if placement == nil {
+		// Imported removed reviews use math.MaxInt64 with NULL anchors so they
+		// always restore at the queue tail.
+		if placement == nil && original < math.MaxInt64 {
 			var number int64
 			err := q.QueryRowContext(ctx, `SELECT number FROM pellets WHERE project_id=? AND status IN ('open','in_progress') AND priority>=? ORDER BY priority,number LIMIT 1`, project.ID, original).Scan(&number)
 			if err == nil {

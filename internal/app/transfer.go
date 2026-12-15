@@ -14,15 +14,17 @@ import (
 
 type TransferExporterOpener func(ctx context.Context, path string) (storage.TransferExporter, error)
 type TransferImporterOpener func(ctx context.Context, path string) (storage.TransferImporter, error)
+type TransferApplierOpener func(ctx context.Context, path string) (storage.TransferApplier, error)
 type TransferFileWriter func(ctx context.Context, path string, snapshot storage.TransferSnapshot) (storage.TransferManifest, error)
 type TransferFileReader func(ctx context.Context, path string) (storage.TransferSnapshot, error)
 
-// TransferManager coordinates read-only export/import planning and atomic
-// portable SQLite snapshot publication.
+// TransferManager coordinates read-only export/import planning, atomic
+// portable SQLite snapshot publication, and atomic import apply.
 type TransferManager struct {
 	Projects     ProjectManager
 	Open         TransferExporterOpener
 	OpenImporter TransferImporterOpener
+	OpenApplier  TransferApplierOpener
 	WriteFile    TransferFileWriter
 	ReadFile     TransferFileReader
 	NewUUID      func() string
@@ -278,6 +280,81 @@ func (manager TransferManager) PreviewImport(
 
 func closeTransferImporter(importer storage.TransferImporter, operationErr error) error {
 	closeErr := importer.Close()
+	if operationErr != nil {
+		if closeErr != nil {
+			return errors.Join(operationErr, closeErr)
+		}
+		return operationErr
+	}
+	if closeErr != nil {
+		return domain.WrapError(domain.Storage, "database_close_failed", "could not close the Pellets database", nil, closeErr)
+	}
+	return nil
+}
+
+// ImportApplyResult is the public application result returned by atomic
+// `pl import FILE --apply TOKEN` execution or its idempotent replay.
+type ImportApplyResult struct {
+	Path    string
+	Receipt storage.ImportReceipt
+}
+
+// ApplyImport reads one stable validated snapshot of sourcePath, revalidates
+// the plan under a SQLite write transaction, and atomically commits the import
+// or replays an already-committed receipt for planToken.
+func (manager TransferManager) ApplyImport(
+	ctx context.Context,
+	database Database,
+	workingDirectory string,
+	selectedCode string,
+	sourcePath string,
+	options storage.ImportOptions,
+	planToken string,
+) (ImportApplyResult, error) {
+	if manager.OpenApplier == nil || manager.ReadFile == nil {
+		return ImportApplyResult{}, domain.NewError(domain.Unexpected, "internal_error", "transfer manager is not configured for import apply", nil)
+	}
+	if sourcePath == "" {
+		return ImportApplyResult{}, domain.NewError(domain.Usage, "missing_import_path", "import requires a source FILE path", nil)
+	}
+	planToken = strings.TrimSpace(planToken)
+	if planToken == "" {
+		return ImportApplyResult{}, domain.NewError(domain.Usage, "missing_apply_token", "--apply requires a non-empty plan token from pl import FILE", nil)
+	}
+
+	resolvedPath := sourcePath
+	if !filepath.IsAbs(resolvedPath) {
+		resolvedPath = filepath.Join(workingDirectory, resolvedPath)
+	}
+	resolvedPath = filepath.Clean(resolvedPath)
+
+	selector, err := manager.projectSelector(ctx, database, workingDirectory, selectedCode)
+	if err != nil {
+		return ImportApplyResult{}, err
+	}
+
+	snapshot, err := manager.ReadFile(ctx, resolvedPath)
+	if err != nil {
+		return ImportApplyResult{}, err
+	}
+
+	applier, err := manager.OpenApplier(ctx, database.Path)
+	if err != nil {
+		return ImportApplyResult{}, err
+	}
+	receipt, applyErr := applier.ApplyImport(ctx, selector, snapshot, options, planToken)
+	if err := closeTransferApplier(applier, applyErr); err != nil {
+		return ImportApplyResult{}, err
+	}
+
+	return ImportApplyResult{
+		Path:    resolvedPath,
+		Receipt: receipt,
+	}, nil
+}
+
+func closeTransferApplier(applier storage.TransferApplier, operationErr error) error {
+	closeErr := applier.Close()
 	if operationErr != nil {
 		if closeErr != nil {
 			return errors.Join(operationErr, closeErr)

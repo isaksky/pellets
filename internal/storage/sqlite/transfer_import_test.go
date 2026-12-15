@@ -649,18 +649,39 @@ func TestImportPreviewCheckpointsLifecycleQueueAndMissingTargetRejection(t *test
 		t.Fatalf("unexpected cpNotReady plan: %+v", plan.ReviewCheckpoints[1])
 	}
 
-	// Now purge pClosed in source, re-export (creates a missing target target_missing=1), and verify import rejects with checkpoint IDs!
+	// Now purge pClosed in source, re-export (creates a missing target target_missing=1),
+	// and verify import reserves an unused number for api-1 without creating a live pellet,
+	// preserves target_missing readiness, and still flags the free-text mention of purged api-1
+	// until acknowledged with --keep-unmapped.
 	if _, err := srcPellets.PurgeClosedPellets(ctx, srcProj.Project, storage.PelletPurgeOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	missingSnap := exportProjectToFile(t, srcDB, "api", storage.ExportSelection{All: true}, filepath.Join(dir, "missing.sqlite"))
-	_, err = planImportFromDB(t, dstDB, "core", missingSnap, storage.ImportOptions{})
-	pub := domain.PublicError(err)
-	if pub.Code != "missing_review_targets_unsupported" {
-		t.Fatalf("expected missing_review_targets_unsupported, got %v", err)
+	missingBlocked, err := planImportFromDB(t, dstDB, "core", missingSnap, storage.ImportOptions{})
+	if err != nil {
+		t.Fatalf("planImportFromDB missing blocked: %v", err)
 	}
-	if !strings.Contains(pub.Message, "api-4") || !strings.Contains(pub.Message, "api-5") {
-		t.Fatalf("expected affected checkpoint IDs in error message, got %q", pub.Message)
+	if missingBlocked.Applicable || len(missingBlocked.Reservations) != 1 || missingBlocked.Reservations[0].DestinationID != "core-2" {
+		t.Fatalf("expected unmapped conflict + core-2 reservation, got applicable=%t reservations=%+v conflicts=%+v",
+			missingBlocked.Applicable, missingBlocked.Reservations, missingBlocked.Conflicts)
+	}
+	missingPlan, err := planImportFromDB(t, dstDB, "core", missingSnap, storage.ImportOptions{KeepUnmapped: true})
+	if err != nil {
+		t.Fatalf("planImportFromDB missing keep-unmapped: %v", err)
+	}
+	if !missingPlan.Applicable || missingPlan.PlanToken == "" {
+		t.Fatalf("expected applicable missing-target plan, got conflicts=%+v", missingPlan.Conflicts)
+	}
+	if len(missingPlan.Reservations) != 1 || missingPlan.Reservations[0].SourceID != "api-1" || missingPlan.Reservations[0].DestinationID != "core-2" {
+		t.Fatalf("unexpected missing-target reservation: %+v", missingPlan.Reservations)
+	}
+	if len(missingPlan.ReviewCheckpoints) != 2 ||
+		!missingPlan.ReviewCheckpoints[0].Ready ||
+		!missingPlan.ReviewCheckpoints[0].Targets[0].Missing ||
+		missingPlan.ReviewCheckpoints[0].Targets[0].Reason != "target_missing" ||
+		missingPlan.ReviewCheckpoints[0].Targets[0].DestinationSelectedReference != "core-2" ||
+		missingPlan.ReviewCheckpoints[1].Ready {
+		t.Fatalf("unexpected missing-target checkpoint plans: %+v", missingPlan.ReviewCheckpoints)
 	}
 
 	// Also verify internal reservation allocator keeps distinct missing target reservations in ascending order & preserve mode.

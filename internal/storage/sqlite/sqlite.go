@@ -20,7 +20,7 @@ import (
 
 const (
 	// LatestSchemaVersion is the newest schema understood by this executable.
-	LatestSchemaVersion     = 28
+	LatestSchemaVersion     = 29
 	driverName              = "sqlite"
 	busyTimeoutMilliseconds = 5000
 )
@@ -109,6 +109,9 @@ var migration27SQL string
 //go:embed migrations/0028_remove_server_execution.sql
 var migration28SQL string
 
+//go:embed migrations/0029_transfer_imports.sql
+var migration29SQL string
+
 type migration struct {
 	version    int
 	name       string
@@ -153,6 +156,7 @@ var migrations = []migration{
 	{version: 26, name: "review-completed-implementations", sql: migration26SQL, assert: assertMigration26, preflight: assertMigration26, ftsIndexes: []string{"pellets_fts", "memories_fts"}},
 	{version: 27, name: "workspace-pruning", sql: migration27SQL, assert: assertMigration27, preflight: assertMigration27, ftsIndexes: []string{"pellets_fts", "memories_fts"}},
 	{version: 28, name: "remove-server-execution", sql: migration28SQL, assert: assertMigration28, preflight: assertMigration28, ftsIndexes: []string{"pellets_fts", "memories_fts"}},
+	{version: 29, name: "transfer-imports", sql: migration29SQL, assert: assertMigration29, preflight: assertMigration29, ftsIndexes: []string{"pellets_fts", "memories_fts"}},
 }
 
 // Open opens path with the required hardened runtime settings and applies all
@@ -843,4 +847,8 @@ func assertMigration27(ctx context.Context, conn *sql.Conn) error {
 
 func assertMigration28(ctx context.Context, conn *sql.Conn) error {
 	return verifyProductionSchemaContract(ctx, conn, 28)
+}
+
+func assertMigration29(ctx context.Context, conn *sql.Conn) error {
+	return verifyProductionSchemaContract(ctx, conn, 29)
 }

@@ -62,7 +62,7 @@ func TestRemoveServerExecutionMigrationDropsRetiredRecords(t *testing.T) {
 
 	upgraded := openTestDatabase(t, path)
 	defer upgraded.Close()
-	assertPragmaInt(t, upgraded, "user_version", 28)
+	assertPragmaInt(t, upgraded, "user_version", LatestSchemaVersion)
 	for _, table := range []string{"execution_runs", "execution_run_activity", "execution_changes", "checkpoint_triage", "checkpoint_finding_assessments", "planning_chats", "planning_draft_creations", "model_catalog", "project_group_routing", "workspace_group_assignments", "workspace_run_settings"} {
 		assertQueryInt(t, upgraded, `SELECT count(*) FROM sqlite_schema WHERE name='`+table+`'`, 0)
 	}

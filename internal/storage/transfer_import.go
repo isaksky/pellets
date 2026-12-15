@@ -87,9 +87,12 @@ type ImportDestinationState struct {
 	Aliases             []string
 	NextPelletNumber    int64
 	ExistingPelletCount int
-	ExistingActiveCount int
-	ExistingMaxPriority *int64
-	Groups              []ImportDestinationGroup
+	ExistingActiveCount  int
+	ExistingMaxPriority  *int64
+	Groups               []ImportDestinationGroup
+	PriorImportCount     int
+	PriorFileDigest      string
+	LatestPriorPlanToken string
 
 	// CodeToProject maps any project canonical code or redirect in the
 	// destination database that appeared in scanned source text or --map-ref
@@ -153,6 +156,7 @@ type ImportGroupResolution struct {
 	GroupKey                 int64             `json:"group_key"`
 	SourceName               string            `json:"source_name"`
 	DestinationName          string            `json:"destination_name"`
+	DestinationGroupID       *int64            `json:"destination_group_id,omitempty"`
 	Action                   ImportGroupAction `json:"action"`
 	MemberCount              int               `json:"member_count"`
 	IncomingContextBytes     int               `json:"incoming_context_bytes"`
@@ -216,8 +220,10 @@ type ImportCheckpointTargetPlan struct {
 	Reason                       string               `json:"reason"`
 
 	// Rewritten snapshot fields (used by apply and token hashing).
-	RewrittenTitle       string `json:"-"`
-	RewrittenDescription string `json:"-"`
+	RewrittenTitle       string  `json:"-"`
+	RewrittenDescription string  `json:"-"`
+	ExternalID           *string `json:"-"`
+	GroupName            *string `json:"-"`
 }
 
 // ImportCheckpointPlan summarizes one imported review checkpoint's remapped
@@ -379,9 +385,48 @@ type ImportPlan struct {
 	PlannedPellets []ImportPlannedPellet
 }
 
+// ImportReceipt records the authoritative committed result of an atomic
+// `pl import FILE --apply TOKEN` execution or its idempotent replay.
+type ImportReceipt struct {
+	Version                int                      `json:"version"`
+	Replayed               bool                     `json:"-"`
+	ExportUUID             string                   `json:"export_uuid"`
+	FileDigest             string                   `json:"file_digest"`
+	PlanToken              string                   `json:"plan_token"`
+	FormatVersion          int                      `json:"format_version"`
+	ImportedAt             time.Time                `json:"imported_at"`
+	SourceProject          string                   `json:"source_project"`
+	SourceAliases          []string                 `json:"source_aliases"`
+	SelectionMode          TransferSelectionMode    `json:"selection_mode"`
+	DestinationDatabaseID  string                   `json:"destination_database_id"`
+	DestinationProject     string                   `json:"destination_project"`
+	DestinationProjectID   int64                    `json:"destination_project_id"`
+	DestinationAliases     []string                 `json:"destination_aliases"`
+	NextPelletNumberBefore int64                    `json:"next_pellet_number_before"`
+	NextPelletNumberAfter  int64                    `json:"next_pellet_number_after"`
+	Options                ImportResolvedOptions    `json:"options"`
+	Counts                 ImportCounts             `json:"counts"`
+	IDMap                  []ImportPelletMapping    `json:"id_map"`
+	Reservations           []ImportReservation      `json:"reservations"`
+	Groups                 []ImportGroupResolution  `json:"groups"`
+	Queue                  ImportQueuePlan          `json:"queue"`
+	LifecycleChanges       []ImportLifecycleChange  `json:"lifecycle_changes"`
+	ReviewCheckpoints      []ImportCheckpointPlan   `json:"review_checkpoints"`
+	TextDiffs              []ImportTextDiff         `json:"text_diffs"`
+	OmittedReferences      []ImportOmittedReference `json:"omitted_references"`
+	Warnings               []string                 `json:"warnings"`
+}
+
 // TransferImporter plans read-only imports against an initialized live Pellets
 // SQLite database without mutating it.
 type TransferImporter interface {
 	PlanImport(ctx context.Context, project ExportProjectSelector, snapshot TransferSnapshot, options ImportOptions) (ImportPlan, error)
+	Close() error
+}
+
+// TransferApplier atomically applies a previewed import plan under a SQLite
+// write transaction and replays committed receipts safely.
+type TransferApplier interface {
+	ApplyImport(ctx context.Context, project ExportProjectSelector, snapshot TransferSnapshot, options ImportOptions, planToken string) (ImportReceipt, error)
 	Close() error
 }

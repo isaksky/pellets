@@ -118,6 +118,10 @@ func ReadImportDestinationState(
 	if err != nil {
 		return storage.ImportDestinationState{}, err
 	}
+	priorCount, priorDigest, latestToken, err := loadPriorImportState(ctx, conn, projectID, snapshot.Manifest.ExportUUID)
+	if err != nil {
+		return storage.ImportDestinationState{}, err
+	}
 
 	var existingPelletCount, existingActiveCount int
 	var maxPriority sql.NullInt64
@@ -215,17 +219,20 @@ func ReadImportDestinationState(
 	}
 
 	return storage.ImportDestinationState{
-		DatabaseID:          databaseID,
-		ProjectID:           projectID,
-		ProjectCode:         canonicalCode,
-		Aliases:             aliases,
-		NextPelletNumber:    nextNumber,
-		ExistingPelletCount: existingPelletCount,
-		ExistingActiveCount: existingActiveCount,
-		ExistingMaxPriority: maxPriorityPtr,
-		Groups:              groups,
-		CodeToProject:       codeToProject,
-		LivePellets:         livePellets,
+		DatabaseID:           databaseID,
+		ProjectID:            projectID,
+		ProjectCode:          canonicalCode,
+		Aliases:              aliases,
+		NextPelletNumber:     nextNumber,
+		ExistingPelletCount:  existingPelletCount,
+		ExistingActiveCount:  existingActiveCount,
+		ExistingMaxPriority:  maxPriorityPtr,
+		Groups:               groups,
+		PriorImportCount:     priorCount,
+		PriorFileDigest:      priorDigest,
+		LatestPriorPlanToken: latestToken,
+		CodeToProject:        codeToProject,
+		LivePellets:          livePellets,
 	}, nil
 }
 
@@ -345,15 +352,6 @@ func BuildImportPlan(
 	dest storage.ImportDestinationState,
 	options storage.ImportOptions,
 ) (storage.ImportPlan, error) {
-	return buildImportPlan(snapshot, dest, options, false)
-}
-
-func buildImportPlan(
-	snapshot storage.TransferSnapshot,
-	dest storage.ImportDestinationState,
-	options storage.ImportOptions,
-	allowMissingReviewTargets bool,
-) (storage.ImportPlan, error) {
 	if err := ValidateTransferSnapshot(snapshot); err != nil {
 		return storage.ImportPlan{}, err
 	}
@@ -383,11 +381,27 @@ func buildImportPlan(
 	sourceCode := snapshot.Manifest.SourceCode
 	destCode := dest.ProjectCode
 
-	// 1. Reject missing (purged) review targets until live storage supports a
-	// validated insert path for missing snapshots.
-	if !allowMissingReviewTargets {
-		if err := rejectUnsupportedMissingReviewTargets(sourceCode, snapshot.Targets); err != nil {
-			return storage.ImportPlan{}, err
+	// 1. Reject altered content under an already-committed export UUID in this
+	// destination project, and require --copy-again before planning a fresh copy.
+	var priorConflicts []storage.ImportConflict
+	if dest.PriorImportCount > 0 {
+		if dest.PriorFileDigest != snapshot.Digest {
+			return storage.ImportPlan{}, importUUIDDigestMismatchError(
+				snapshot.Manifest.ExportUUID,
+				destCode,
+				dest.PriorFileDigest,
+				snapshot.Digest,
+			)
+		}
+		if !options.CopyAgain {
+			priorConflicts = append(priorConflicts, storage.ImportConflict{
+				Kind: "already_imported",
+				Message: fmt.Sprintf(
+					"transfer export %s has already been imported into project %q (%d prior import(s))",
+					snapshot.Manifest.ExportUUID, destCode, dest.PriorImportCount,
+				),
+				Hint: "re-run with --copy-again to preview a fresh copy, or retry the original --apply TOKEN to retrieve the original receipt",
+			})
 		}
 	}
 
@@ -479,6 +493,7 @@ func buildImportPlan(
 	var conflicts []storage.ImportConflict
 	var warnings []string
 
+	conflicts = append(conflicts, priorConflicts...)
 	conflicts = append(conflicts, groupConflicts...)
 	warnings = append(warnings, groupWarnings...)
 
@@ -761,6 +776,8 @@ func buildImportPlan(
 			Reason:                       reason,
 			RewrittenTitle:               rewrittenTitle,
 			RewrittenDescription:         rewrittenDesc,
+			ExternalID:                   t.ExternalID,
+			GroupName:                    t.GroupName,
 		})
 	}
 
@@ -1051,53 +1068,6 @@ func buildImportPlan(
 	}
 
 	return plan, nil
-}
-
-func rejectUnsupportedMissingReviewTargets(sourceCode string, targets []storage.TransferTarget) error {
-	cpSet := make(map[int64]bool)
-	tgtSet := make(map[int64]bool)
-	for _, t := range targets {
-		if t.TargetMissing {
-			cpSet[t.CheckpointNumber] = true
-			tgtSet[t.TargetNumber] = true
-		}
-	}
-	if len(cpSet) == 0 {
-		return nil
-	}
-	cpNums := make([]int64, 0, len(cpSet))
-	for n := range cpSet {
-		cpNums = append(cpNums, n)
-	}
-	slices.Sort(cpNums)
-	cpIDs := make([]string, len(cpNums))
-	for i, n := range cpNums {
-		cpIDs[i] = domain.PelletReference{ProjectCode: sourceCode, Number: n}.String()
-	}
-
-	tgtNums := make([]int64, 0, len(tgtSet))
-	for n := range tgtSet {
-		tgtNums = append(tgtNums, n)
-	}
-	slices.Sort(tgtNums)
-	tgtIDs := make([]string, len(tgtNums))
-	for i, n := range tgtNums {
-		tgtIDs[i] = domain.PelletReference{ProjectCode: sourceCode, Number: n}.String()
-	}
-
-	return domain.NewError(
-		domain.Conflict,
-		"missing_review_targets_unsupported",
-		fmt.Sprintf(
-			"cannot import review checkpoint(s) %s with purged missing target(s) (%s) until missing-target snapshot storage is supported",
-			strings.Join(cpIDs, ", "),
-			strings.Join(tgtIDs, ", "),
-		),
-		map[string]any{
-			"checkpoints":     cpIDs,
-			"missing_targets": tgtIDs,
-		},
-	)
 }
 
 func validatePreserveNumbersEligibility(snapshot storage.TransferSnapshot, dest storage.ImportDestinationState) error {
@@ -1784,6 +1754,7 @@ func computeImportPlanToken(
 		DestinationProject     string                        `json:"destination_project"`
 		NextPelletNumberBefore int64                         `json:"next_pellet_number_before"`
 		NextPelletNumberAfter  int64                         `json:"next_pellet_number_after"`
+		PriorImportCount       int                           `json:"prior_import_count,omitempty"`
 		PreserveEmptyCounts    *[2]int                       `json:"preserve_empty_counts,omitempty"`
 		ExistingMaxPriority    *int64                        `json:"existing_max_priority"`
 		Queue                  storage.ImportQueuePlan       `json:"queue"`
@@ -1802,6 +1773,7 @@ func computeImportPlanToken(
 		DestinationProject:     plan.DestinationProject,
 		NextPelletNumberBefore: plan.NextPelletNumberBefore,
 		NextPelletNumberAfter:  plan.NextPelletNumberAfter,
+		PriorImportCount:       dest.PriorImportCount,
 		ExistingMaxPriority:    dest.ExistingMaxPriority,
 		Queue:                  plan.Queue,
 		Options:                plan.Options,

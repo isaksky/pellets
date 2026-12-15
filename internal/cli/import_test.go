@@ -21,7 +21,8 @@ func TestImportUsageValidationAndHelp(t *testing.T) {
 		t.Fatalf("import --help: exit=%d stdout=%q stderr=%q", code, out, errOut)
 	}
 	for _, want := range []string{
-		"Preview importing a portable SQLite transfer file",
+		"Preview or atomically apply a portable SQLite transfer file",
+		"--apply",
 		"--preserve-numbers",
 		"--rename-group",
 		"--use-group",
@@ -48,6 +49,9 @@ func TestImportUsageValidationAndHelp(t *testing.T) {
 	}{
 		{[]string{"--json", "import"}, "missing_import_path"},
 		{[]string{"--json", "import", "a.sqlite", "b.sqlite"}, "unexpected_argument"},
+		{[]string{"--json", "import", "a.sqlite", "--apply"}, "missing_flag_value"},
+		{[]string{"--json", "import", "a.sqlite", "--apply", "tok1", "--apply", "tok2"}, "duplicate_flag"},
+		{[]string{"--json", "import", "a.sqlite", "--apply=   "}, "missing_apply_token"},
 		{[]string{"--json", "import", "a.sqlite", "--preserve-numbers", "--preserve-numbers"}, "duplicate_flag"},
 		{[]string{"--json", "import", "a.sqlite", "--preserve-numbers=true"}, "unexpected_flag_value"},
 		{[]string{"--json", "import", "a.sqlite", "--keep-unmapped=1"}, "unexpected_flag_value"},

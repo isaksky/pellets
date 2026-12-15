@@ -115,6 +115,7 @@ func buildProductionSchemaContracts() {
 		{version: 26, name: "review-completed-implementations", sql: migration26SQL},
 		{version: 27, name: "workspace-pruning", sql: migration27SQL},
 		{version: 28, name: "remove-server-execution", sql: migration28SQL},
+		{version: 29, name: "transfer-imports", sql: migration29SQL},
 	}
 	productionSchemaContracts.byVersion = make(map[int][]schemaObjectDefinition, len(endpoints))
 	for _, endpoint := range endpoints {

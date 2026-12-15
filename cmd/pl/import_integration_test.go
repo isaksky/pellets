@@ -30,7 +30,7 @@ func TestCompiledImportPreviewEndToEndAndZeroWrites(t *testing.T) {
 
 	// Verify help output advertises import.
 	help := runFoundationCLI(t, executable, root, "--help")
-	if help.exit != 0 || !strings.Contains(help.stdout, "import       Preview importing a portable SQLite transfer file.") {
+	if help.exit != 0 || !strings.Contains(help.stdout, "import       Preview or atomically apply a portable SQLite transfer file.") {
 		t.Fatalf("import missing from help: %+v", help)
 	}
 

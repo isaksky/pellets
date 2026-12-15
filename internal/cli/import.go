@@ -5,39 +5,57 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"pellets/internal/app"
 	"pellets/internal/domain"
 	"pellets/internal/storage"
 )
 
-// ImportCommand validates a portable SQLite transfer file and produces a
-// read-only import preview with deterministic ID maps, group resolutions,
-// queue changes, text diffs, warnings, conflicts, and an apply token.
+// ImportCommand validates a portable SQLite transfer file and either produces
+// a read-only import preview (with deterministic ID maps, group resolutions,
+// queue changes, text diffs, warnings, conflicts, and an apply token) or
+// atomically applies a previewed plan when --apply TOKEN is supplied.
 func ImportCommand(manager app.TransferManager) Command {
 	return Command{
 		Name:    "import",
-		Summary: "Preview importing a portable SQLite transfer file.",
-		Usage:   "pl import FILE [--preserve-numbers] [--rename-group SOURCE NEW ...] [--use-group SOURCE EXISTING ...] [--map-ref OLD EXISTING ...] [--literal MATCH_ID ...] [--literal-refs] [--keep-unmapped] [--copy-again]",
+		Summary: "Preview or atomically apply a portable SQLite transfer file.",
+		Usage:   "pl import FILE [--apply TOKEN] [--preserve-numbers] [--rename-group SOURCE NEW ...] [--use-group SOURCE EXISTING ...] [--map-ref OLD EXISTING ...] [--literal MATCH_ID ...] [--literal-refs] [--keep-unmapped] [--copy-again]",
 		Parse:   parseImport,
 		Run: func(ctx context.Context, invocation Invocation) (any, error) {
 			input := invocation.Input.(importInput)
+			options := storage.ImportOptions{
+				PreserveNumbers: input.PreserveNumbers,
+				RenameGroups:    input.RenameGroups,
+				UseGroups:       input.UseGroups,
+				MapRefs:         input.MapRefs,
+				LiteralMatchIDs: input.LiteralMatchIDs,
+				LiteralRefs:     input.LiteralRefs,
+				KeepUnmapped:    input.KeepUnmapped,
+				CopyAgain:       input.CopyAgain,
+			}
+			if input.ApplyToken != "" {
+				result, err := manager.ApplyImport(
+					ctx,
+					invocationDatabase(invocation),
+					invocation.WorkingDirectory,
+					invocation.Globals.Project,
+					input.Path,
+					options,
+					input.ApplyToken,
+				)
+				if err != nil {
+					return nil, err
+				}
+				return newImportApplyData(result), nil
+			}
 			result, err := manager.PreviewImport(
 				ctx,
 				invocationDatabase(invocation),
 				invocation.WorkingDirectory,
 				invocation.Globals.Project,
 				input.Path,
-				storage.ImportOptions{
-					PreserveNumbers: input.PreserveNumbers,
-					RenameGroups:    input.RenameGroups,
-					UseGroups:       input.UseGroups,
-					MapRefs:         input.MapRefs,
-					LiteralMatchIDs: input.LiteralMatchIDs,
-					LiteralRefs:     input.LiteralRefs,
-					KeepUnmapped:    input.KeepUnmapped,
-					CopyAgain:       input.CopyAgain,
-				},
+				options,
 			)
 			if err != nil {
 				return nil, err
@@ -49,6 +67,7 @@ func ImportCommand(manager app.TransferManager) Command {
 
 type importInput struct {
 	Path            string
+	ApplyToken      string
 	PreserveNumbers bool
 	RenameGroups    []storage.ImportGroupRule
 	UseGroups       []storage.ImportGroupRule
@@ -81,6 +100,20 @@ func parseImport(args []string) (any, error) {
 
 		name, value, hasValue := splitOption(argument)
 		switch name {
+		case "--apply":
+			if seen[name] {
+				return nil, duplicateCommandFlag(name)
+			}
+			seen[name] = true
+			var err error
+			value, args, err = takeCommandFlagValue(args, name, value, hasValue, false, false)
+			if err != nil {
+				return nil, err
+			}
+			if strings.TrimSpace(value) == "" {
+				return nil, domain.NewError(domain.Usage, "missing_apply_token", "--apply requires a non-empty plan token", map[string]any{"flag": name})
+			}
+			input.ApplyToken = strings.TrimSpace(value)
 		case "--preserve-numbers", "--literal-refs", "--keep-unmapped", "--copy-again":
 			if seen[name] {
 				return nil, duplicateCommandFlag(name)
@@ -507,6 +540,216 @@ func writeIndentedBlock(w io.Writer, indent, block string) error {
 		if _, err := fmt.Fprintf(w, "%s%s\n", indent, line); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+type importApplyData struct {
+	Mode                   string                           `json:"mode"`
+	Applied                bool                             `json:"applied"`
+	Replayed               bool                             `json:"replayed"`
+	PlanToken              string                           `json:"plan_token"`
+	Path                   string                           `json:"path"`
+	FileDigest             string                           `json:"file_digest"`
+	ExportUUID             string                           `json:"export_uuid"`
+	FormatVersion          int                              `json:"format_version"`
+	ImportedAt             time.Time                        `json:"imported_at"`
+	SourceProject          string                           `json:"source_project"`
+	SourceAliases          []string                         `json:"source_aliases"`
+	SelectionMode          storage.TransferSelectionMode    `json:"selection_mode"`
+	DestinationProject     string                           `json:"destination_project"`
+	DestinationProjectID   int64                            `json:"destination_project_id"`
+	DestinationAliases     []string                         `json:"destination_aliases"`
+	NextPelletNumberBefore int64                            `json:"next_pellet_number_before"`
+	NextPelletNumberAfter  int64                            `json:"next_pellet_number_after"`
+	Options                storage.ImportResolvedOptions    `json:"options"`
+	Counts                 storage.ImportCounts             `json:"counts"`
+	IDMap                  []storage.ImportPelletMapping    `json:"id_map"`
+	Reservations           []storage.ImportReservation      `json:"reservations"`
+	Groups                 []storage.ImportGroupResolution  `json:"groups"`
+	Queue                  storage.ImportQueuePlan          `json:"queue"`
+	LifecycleChanges       []storage.ImportLifecycleChange  `json:"lifecycle_changes"`
+	ReviewCheckpoints      []storage.ImportCheckpointPlan   `json:"review_checkpoints"`
+	TextDiffs              []storage.ImportTextDiff         `json:"text_diffs"`
+	OmittedReferences      []storage.ImportOmittedReference `json:"omitted_references"`
+	Warnings               []string                         `json:"warnings"`
+}
+
+func newImportApplyData(result app.ImportApplyResult) importApplyData {
+	r := result.Receipt
+	opts := r.Options
+	opts.RenameGroups = nonNilSlice(opts.RenameGroups)
+	opts.UseGroups = nonNilSlice(opts.UseGroups)
+	opts.MapRefs = nonNilSlice(opts.MapRefs)
+	opts.LiteralMatchIDs = nonNilSlice(opts.LiteralMatchIDs)
+
+	queue := r.Queue
+	queue.AppendedOrder = nonNilSlice(queue.AppendedOrder)
+
+	checkpoints := nonNilSlice(r.ReviewCheckpoints)
+	for i := range checkpoints {
+		checkpoints[i].Targets = nonNilSlice(checkpoints[i].Targets)
+	}
+
+	omitted := nonNilSlice(r.OmittedReferences)
+	for i := range omitted {
+		omitted[i].Tokens = nonNilSlice(omitted[i].Tokens)
+		omitted[i].MatchIDs = nonNilSlice(omitted[i].MatchIDs)
+	}
+
+	return importApplyData{
+		Mode:                   "apply",
+		Applied:                true,
+		Replayed:               r.Replayed,
+		PlanToken:              r.PlanToken,
+		Path:                   result.Path,
+		FileDigest:             r.FileDigest,
+		ExportUUID:             r.ExportUUID,
+		FormatVersion:          r.FormatVersion,
+		ImportedAt:             r.ImportedAt,
+		SourceProject:          r.SourceProject,
+		SourceAliases:          nonNilSlice(r.SourceAliases),
+		SelectionMode:          r.SelectionMode,
+		DestinationProject:     r.DestinationProject,
+		DestinationProjectID:   r.DestinationProjectID,
+		DestinationAliases:     nonNilSlice(r.DestinationAliases),
+		NextPelletNumberBefore: r.NextPelletNumberBefore,
+		NextPelletNumberAfter:  r.NextPelletNumberAfter,
+		Options:                opts,
+		Counts:                 r.Counts,
+		IDMap:                  nonNilSlice(r.IDMap),
+		Reservations:           nonNilSlice(r.Reservations),
+		Groups:                 nonNilSlice(r.Groups),
+		Queue:                  queue,
+		LifecycleChanges:       nonNilSlice(r.LifecycleChanges),
+		ReviewCheckpoints:      checkpoints,
+		TextDiffs:              nonNilSlice(r.TextDiffs),
+		OmittedReferences:      omitted,
+		Warnings:               nonNilSlice(r.Warnings),
+	}
+}
+
+func (data importApplyData) RenderHuman(w io.Writer) error {
+	header := "Import applied"
+	if data.Replayed {
+		header = "Import replayed (already committed)"
+	}
+	if _, err := fmt.Fprintf(w, "%s: %d pellets and %d groups from %s into %s\n",
+		header, data.Counts.Pellets, data.Counts.Groups, data.SourceProject, data.DestinationProject); err != nil {
+		return err
+	}
+	numbering := "default"
+	if data.Options.PreserveNumbers {
+		numbering = "preserve-numbers"
+	}
+	if _, err := fmt.Fprintf(w, "file: %s  (transfer v%d, selection=%s, uuid=%s)\n",
+		data.Path, data.FormatVersion, data.SelectionMode, data.ExportUUID); err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(w, "numbering: %s  next_pellet_number: %d -> %d  imported_at: %s\n",
+		numbering, data.NextPelletNumberBefore, data.NextPelletNumberAfter, data.ImportedAt.UTC().Format("2006-01-02T15:04:05.000Z")); err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(w, "destination status: open=%d closed=%d maybe_later=%d  (kind: ordinary=%d review_checkpoint=%d)\n",
+		data.Counts.ByDestinationStatus.Open, data.Counts.ByDestinationStatus.Closed, data.Counts.ByDestinationStatus.MaybeLater,
+		data.Counts.ByKind.Ordinary, data.Counts.ByKind.ReviewCheckpoint); err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(w, "queue: existing_active=%d appended_active=%d closed=%d maybe_later=%d removed_reviews=%d rebalanced=%t\n",
+		data.Queue.ExistingActiveCount, data.Queue.AppendedActiveCount, data.Queue.ClosedCount,
+		data.Queue.MaybeLaterCount, data.Queue.RemovedReviewCount, data.Queue.RebalanceRequired); err != nil {
+		return err
+	}
+
+	if len(data.IDMap) > 0 {
+		if _, err := fmt.Fprintln(w, "ID map:"); err != nil {
+			return err
+		}
+		for _, m := range data.IDMap {
+			line := fmt.Sprintf("  %s -> %s  (%s, %s", m.SourceID, m.DestinationID, m.Kind, m.DestinationStatus)
+			if m.SourceStatus != m.DestinationStatus {
+				line += fmt.Sprintf(" from %s", m.SourceStatus)
+			}
+			if m.GroupName != nil {
+				line += fmt.Sprintf(", group=%s", *m.GroupName)
+			}
+			if m.ReviewRemoved {
+				line += ", removed"
+			}
+			line += ")"
+			if _, err := fmt.Fprintln(w, line); err != nil {
+				return err
+			}
+		}
+	}
+
+	if len(data.Reservations) > 0 {
+		if _, err := fmt.Fprintln(w, "Missing target reservations:"); err != nil {
+			return err
+		}
+		for _, r := range data.Reservations {
+			if _, err := fmt.Fprintf(w, "  %s -> %s (reserved unused)\n", r.SourceID, r.DestinationID); err != nil {
+				return err
+			}
+		}
+	}
+
+	if len(data.Groups) > 0 {
+		if _, err := fmt.Fprintln(w, "Groups:"); err != nil {
+			return err
+		}
+		for _, g := range data.Groups {
+			line := fmt.Sprintf("  %s -> %s  [%s, members=%d", g.SourceName, g.DestinationName, g.Action, g.MemberCount)
+			if g.DestinationGroupID != nil {
+				line += fmt.Sprintf(", id=%d", *g.DestinationGroupID)
+			}
+			if g.Action == storage.ImportGroupUseExisting && g.ExistingRevision != nil {
+				line += fmt.Sprintf(", rev=%d", *g.ExistingRevision)
+			}
+			line += "]"
+			if _, err := fmt.Fprintln(w, line); err != nil {
+				return err
+			}
+		}
+	}
+
+	if len(data.LifecycleChanges) > 0 {
+		if _, err := fmt.Fprintln(w, "Lifecycle changes:"); err != nil {
+			return err
+		}
+		for _, lc := range data.LifecycleChanges {
+			if _, err := fmt.Fprintf(w, "  %s -> %s: %s -> %s (ownership cleared)\n",
+				lc.SourceID, lc.DestinationID, lc.FromStatus, lc.ToStatus); err != nil {
+				return err
+			}
+		}
+	}
+
+	if len(data.ReviewCheckpoints) > 0 {
+		if _, err := fmt.Fprintln(w, "Review checkpoints:"); err != nil {
+			return err
+		}
+		for _, cp := range data.ReviewCheckpoints {
+			if _, err := fmt.Fprintf(w, "  %s -> %s  status=%s ready=%t removed=%t targets=%d\n",
+				cp.SourceID, cp.DestinationID, cp.DestinationStatus, cp.Ready, cp.Removed, len(cp.Targets)); err != nil {
+				return err
+			}
+		}
+	}
+
+	if len(data.Warnings) > 0 {
+		if _, err := fmt.Fprintln(w, "Warnings:"); err != nil {
+			return err
+		}
+		for _, warning := range data.Warnings {
+			if _, err := fmt.Fprintf(w, "  %s\n", warning); err != nil {
+				return err
+			}
+		}
+	}
+
+	if _, err := fmt.Fprintf(w, "Receipt token: %s\n", data.PlanToken); err != nil {
+		return err
 	}
 	return nil
 }

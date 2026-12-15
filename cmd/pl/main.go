@@ -68,6 +68,9 @@ func main() {
 		OpenImporter: func(ctx context.Context, path string) (storage.TransferImporter, error) {
 			return sqlite.OpenTransferImporter(ctx, path)
 		},
+		OpenApplier: func(ctx context.Context, path string) (storage.TransferApplier, error) {
+			return sqlite.OpenTransferApplier(ctx, path)
+		},
 		WriteFile: sqlite.WriteTransferFile,
 		ReadFile:  sqlite.ReadTransferFile,
 	}
