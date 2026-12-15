@@ -522,6 +522,25 @@ Approval records review, not guaranteed truth.
 the local database, is shared by all worktrees of the logical project, never
 affects `next`, and is never created automatically when a pellet closes.
 
+## Export portable SQLite snapshots
+
+Export a whole project queue or a combined subset of groups and pellets to a
+standalone, versioned SQLite file without modifying the source database or
+overwriting existing files:
+
+```text
+pl export queue.sqlite --all
+pl export parser.sqlite --group parser --pellet api-51 --dry-run
+pl --project api export review.sqlite --pellet api-10 --include-targets
+```
+
+`--dry-run` inspects the selection without writing a file, reporting status and
+kind counts, group context sizes, implicit private group context, omitted
+surviving review targets, and unresolved pellet mentions. See
+[CLI specification](docs/cli-spec.md#pl-export) and
+[Portable SQLite transfer format](docs/data-model.md#portable-sqlite-transfer-format)
+for the exact format and validation rules.
+
 ## Purge safely
 
 Closed pellets remain stored until explicitly purged. In a terminal, one command

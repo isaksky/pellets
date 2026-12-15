@@ -537,6 +537,53 @@ pl search QUERY [--external-id ID] [--group GROUP]
 
 Search includes every status by default so closed pellets remain discoverable in FTS without participating in queue maintenance. Ordinary query text is escaped into safe FTS terms. Exact external-ID and group filtering are relational and independent of tokenization. Results sort by FTS relevance, actionable records before non-actionable records on a relevance tie, active priority, update time newest first, and finally pellet number for deterministic ties.
 
+### `pl export`
+
+Export one source project or an explicit subset of groups and pellets to a
+standalone, versioned SQLite transfer file without modifying the source database
+or overwriting an existing path.
+
+```text
+pl [--project CODE] export FILE (--all | --group NAME ... | --pellet ID ...)
+    [--include-targets] [--dry-run]
+```
+
+- Project selection uses the current registered Git repository or global
+  `--project CODE` (canonical code or direct redirect). Export is strictly
+  read-only and never bootstraps a database or registers a workspace.
+- An explicit selector is required:
+  - `--all` exports every surviving pellet in every status, every group
+    including empty groups, all source project aliases, and the project's
+    `next_pellet_number` counter.
+  - `--group NAME` (repeatable) exports the exact case-sensitive group, its full
+    Markdown context, and all its members in every status (including empty groups).
+  - `--pellet ID` (repeatable) exports one pellet and, if grouped, its group
+    with full context without pulling in unselected siblings. Redirected
+    spellings resolve to the canonical source identity.
+- Repeat or combine `--group` and `--pellet` to take their deduplicated union.
+  Combining `--all` with `--group` or `--pellet`, unknown groups or pellets,
+  and foreign project references are rejected.
+- Text mentions never expand the selection, and selecting an ordinary pellet
+  never pulls in review checkpoints that target it.
+- A selected review checkpoint requires all of its surviving targets:
+  - Without `--include-targets`, normal export fails (`omitted_review_targets`,
+    exit 4) with the omitted target IDs and writes no file.
+  - With `--include-targets`, omitted surviving targets and their groups' full
+    context are added without unselected siblings and listed in `added_targets`.
+  - Already-purged targets remain recorded as missing snapshots (`target_missing = 1`)
+    and do not require `--include-targets`.
+- `--dry-run` inspects the selection without creating or touching `FILE`,
+  reporting counts by status and kind, group names and context byte sizes,
+  `added_targets`, `omitted_targets`, `unresolved_mentions` (matching canonical
+  code and aliases in pellet titles/descriptions, group context, and retained
+  target snapshots), `private_context` (flagging groups with context, especially
+  those carried implicitly by selected pellets or added targets), and `warnings`.
+- Normal export writes a fresh standalone rollback-journal SQLite snapshot (see
+  [Portable SQLite transfer format](data-model.md#portable-sqlite-transfer-format))
+  to a temporary file in the destination directory, verifies integrity and zero
+  freelist/companion files, and publishes it atomically without overwriting an
+  existing path (`export_path_exists`, exit 4).
+
 ### `pl purge`
 
 Permanently delete closed pellets from a project.
@@ -843,9 +890,11 @@ pl purge --project foo --closed-before 2026-01-01 --yes
 
 There are no `block`, `unblock`, `dependency`, `graph`, `ready`, `epic`, `tag`, `note`, `claim`, `assign`, `sync`, or vector/embedding commands. `next` is ordering-based, not graph-based; `start-next` is a worktree-scoped atomic lifecycle command, not an agent claim or lease.
 
-`--group` is intentionally singular. Groups have stable identity and shared context,
-but do not form tags, hierarchies, dependencies, or epics. There is no repeated
-group flag or many-to-many pellet membership.
+`--group` is intentionally singular on pellet creation, edit, and query commands.
+Groups have stable identity and shared context, but do not form tags,
+hierarchies, dependencies, or epics; a pellet belongs to at most one group.
+(`pl export` accepts repeatable `--group` only to select multiple groups for
+transfer.)
 
 ### `workspace prune`
 

@@ -60,6 +60,13 @@ func main() {
 			return sqlite.OpenGroupRepository(ctx, path)
 		},
 	}
+	transferManager := app.TransferManager{
+		Projects: projectManager,
+		Open: func(ctx context.Context, path string) (storage.TransferExporter, error) {
+			return sqlite.OpenTransferExporter(ctx, path)
+		},
+		WriteFile: sqlite.WriteTransferFile,
+	}
 	webRunner := webui.Runner{
 		OpenApplication: func(ctx context.Context, databaseRoot, databasePath, workingDirectory string) (*app.WebApplication, error) {
 			database := app.Database{Root: databaseRoot, Path: databasePath}
@@ -103,6 +110,7 @@ func main() {
 		cli.ListCommand(pelletManager),
 		cli.SearchCommand(pelletManager),
 		cli.PurgeCommand(pelletManager),
+		cli.ExportCommand(transferManager),
 		cli.ShowCommand(pelletManager),
 		cli.EditCommand(pelletManager),
 		cli.NextCommand(pelletManager),

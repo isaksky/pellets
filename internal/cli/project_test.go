@@ -648,6 +648,13 @@ func projectTestApp(current *string, afterPelletOpen ...func(string) error) *App
 		AddCommand(pelletManager), MoveCommand(pelletManager), ListCommand(pelletManager), ShowCommand(pelletManager),
 		SearchCommand(pelletManager),
 		PurgeCommand(pelletManager),
+		ExportCommand(app.TransferManager{
+			Projects: manager,
+			Open: func(ctx context.Context, path string) (storage.TransferExporter, error) {
+				return sqlite.OpenTransferExporter(ctx, path)
+			},
+			WriteFile: sqlite.WriteTransferFile,
+		}),
 		EditCommand(pelletManager), NextCommand(pelletManager), StartCommand(pelletManager),
 		StartNextCommand(pelletManager), ReleaseCommand(pelletManager), CloseCommand(pelletManager),
 		ReopenCommand(pelletManager), DeferCommand(pelletManager),

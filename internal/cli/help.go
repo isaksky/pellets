@@ -80,6 +80,8 @@ var optionHelp = map[string]string{
 	"--scope":                        "repo|personal: install in this repository or your home directory.",
 	"--agent":                        "codex|claude|antigravity|both|all: choose which agent receives the skill; both is Codex and Claude.",
 	"--force":                        "Allow replacement of different existing skill content after approval.",
+	"--pellet":                       "ID: select one pellet and its group context, if grouped; repeatable.",
+	"--include-targets":              "Include omitted surviving review targets and their groups' context.",
 	"--port":                         "PORT: use this exact port; 0 asks the OS for an available port.",
 	"--no-open":                      "Start the server without opening a browser.",
 }
@@ -98,6 +100,7 @@ var commandExamples = map[string]string{
 	"release":    "  pl release foo-123",
 	"defer":      "  pl defer foo-123",
 	"reopen":     "  pl reopen foo-123",
+	"export":     "  pl export queue.sqlite --all\n  pl export parser.sqlite --group parser --pellet api-51 --dry-run\n  pl --project api export review.sqlite --pellet api-10 --include-targets\n\nRequires --all or at least one --group or --pellet selector. Never overwrites FILE.",
 	"purge":      "  pl purge --project foo --dry-run\n  pl purge --project foo\n\nPurge permanently deletes closed pellets. Review the preview first.\nIn a terminal, deletion prompts for confirmation; automation requires --yes.",
 	"project":    "  pl project list\n  pl project show\n  pl --project foo project rename bar",
 	"memory":     "  pl memory add --text \"Identifiers preserve underscores.\" --created-by agent\n  pl memory search \"identifiers\" --approved-only\n  pl memory show 1\n\nMemory stores durable project knowledge. Use pl add for future work.",
