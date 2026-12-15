@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -221,11 +222,11 @@ func FindProtectedTextSpans(text string) []ProtectedTextSpan {
 		return nil
 	}
 	codeSpans := findMarkdownCodeRegions(text)
-	mdSpans, inlineLinkParens := findMarkdownLinkDestinations(text, codeSpans)
+	mdSpans, inlineLinkDelims := findMarkdownLinkDestinations(text, codeSpans)
 	spans := make([]ProtectedTextSpan, 0, len(mdSpans))
 	spans = append(spans, mdSpans...)
 	spans = append(spans, findURLSpans(text)...)
-	spans = append(spans, findFilePathSpans(text, inlineLinkParens)...)
+	spans = append(spans, findFilePathSpans(text, mdSpans, inlineLinkDelims)...)
 	return spans
 }
 
@@ -385,7 +386,7 @@ func inByteSpan(offset int, spans []byteSpan) (int, bool) {
 
 func findMarkdownLinkDestinations(text string, codeRegions []byteSpan) ([]ProtectedTextSpan, map[int]bool) {
 	var spans []ProtectedTextSpan
-	var inlineLinkParens map[int]bool
+	var inlineLinkDelims map[int]bool
 
 	// 1. Reference link definitions: ^[ ]{0,3}[label]: <dest> or dest
 	pos := 0
@@ -425,21 +426,24 @@ func findMarkdownLinkDestinations(text string, codeRegions []byteSpan) ([]Protec
 			continue
 		}
 		openParen := closeBracket + 1
-		destStart, destEnd, ok := parseInlineLinkDestination(text, openParen)
-		if ok && destStart < destEnd {
-			spans = append(spans, ProtectedTextSpan{
-				Start:  destStart,
-				End:    destEnd,
-				Reason: TextProtectionMarkdownLinkDestination,
-			})
-			if inlineLinkParens == nil {
-				inlineLinkParens = make(map[int]bool)
+		destStart, destEnd, closeParen, ok := parseInlineLinkDestination(text, openParen)
+		if ok {
+			if destStart < destEnd {
+				spans = append(spans, ProtectedTextSpan{
+					Start:  destStart,
+					End:    destEnd,
+					Reason: TextProtectionMarkdownLinkDestination,
+				})
 			}
-			inlineLinkParens[openParen] = true
+			if inlineLinkDelims == nil {
+				inlineLinkDelims = make(map[int]bool)
+			}
+			inlineLinkDelims[openParen] = true
+			inlineLinkDelims[closeParen] = true
 		}
 	}
 
-	return spans, inlineLinkParens
+	return spans, inlineLinkDelims
 }
 
 func parseReferenceLinkDef(text string, lineStart, lineEnd int) (int, int, bool) {
@@ -533,7 +537,7 @@ func findMatchingBracket(text string, openIdx int, codeRegions []byteSpan) int {
 	return -1
 }
 
-func parseInlineLinkDestination(text string, openParen int) (int, int, bool) {
+func parseInlineLinkDestination(text string, openParen int) (int, int, int, bool) {
 	i := openParen + 1
 	for i < len(text) && (text[i] == ' ' || text[i] == '\t') {
 		i++
@@ -547,8 +551,11 @@ func parseInlineLinkDestination(text string, openParen int) (int, int, bool) {
 			i++
 		}
 	}
-	if i >= len(text) || text[i] == ')' {
-		return 0, 0, false
+	if i >= len(text) {
+		return 0, 0, 0, false
+	}
+	if text[i] == ')' {
+		return i, i, i, true
 	}
 
 	var destStart, destEnd int
@@ -568,7 +575,7 @@ func parseInlineLinkDestination(text string, openParen int) (int, int, bool) {
 			i++
 		}
 		if destEnd == 0 {
-			return 0, 0, false
+			return 0, 0, 0, false
 		}
 	} else {
 		destStart = i
@@ -621,9 +628,9 @@ func parseInlineLinkDestination(text string, openParen int) (int, int, bool) {
 		}
 	}
 	if i >= len(text) || text[i] != ')' {
-		return 0, 0, false
+		return 0, 0, 0, false
 	}
-	return destStart, destEnd, true
+	return destStart, destEnd, i, true
 }
 
 func isEscapedAt(text string, idx int) bool {
@@ -790,17 +797,29 @@ func classifyMatchProtection(_ string, start, end int, spans []ProtectedTextSpan
 	return best
 }
 
-func findFilePathSpans(text string, inlineLinkParens map[int]bool) []ProtectedTextSpan {
+func findFilePathSpans(text string, mdSpans []ProtectedTextSpan, inlineLinkDelims map[int]bool) []ProtectedTextSpan {
+	destSpans := mergeByteSpans(mdSpans)
 	var spans []ProtectedTextSpan
 	i := 0
+	destIdx := 0
 	for i < len(text) {
-		if isPathHardDelimiter(text[i]) {
+		for destIdx < len(destSpans) && destSpans[destIdx].end <= i {
+			destIdx++
+		}
+		if destIdx < len(destSpans) && i >= destSpans[destIdx].start {
+			i = destSpans[destIdx].end
+			continue
+		}
+		if isPathHardDelimiter(text[i]) || inlineLinkDelims[i] {
 			i++
 			continue
 		}
 		runStart := i
 		i++
-		for i < len(text) && !isPathHardDelimiter(text[i]) && !inlineLinkParens[i] {
+		for i < len(text) && !isPathHardDelimiter(text[i]) && !inlineLinkDelims[i] {
+			if destIdx < len(destSpans) && i >= destSpans[destIdx].start {
+				break
+			}
 			i++
 		}
 		s, e := trimPathCandidate(text, runStart, i)
@@ -813,6 +832,48 @@ func findFilePathSpans(text string, inlineLinkParens map[int]bool) []ProtectedTe
 		}
 	}
 	return spans
+}
+
+func mergeByteSpans(protected []ProtectedTextSpan) []byteSpan {
+	if len(protected) == 0 {
+		return nil
+	}
+	raw := make([]byteSpan, 0, len(protected))
+	for _, s := range protected {
+		if s.Start < s.End {
+			raw = append(raw, byteSpan{start: s.Start, end: s.End})
+		}
+	}
+	if len(raw) == 0 {
+		return nil
+	}
+	slices.SortFunc(raw, func(a, b byteSpan) int {
+		if a.start != b.start {
+			if a.start < b.start {
+				return -1
+			}
+			return 1
+		}
+		if a.end < b.end {
+			return -1
+		}
+		if a.end > b.end {
+			return 1
+		}
+		return 0
+	})
+	merged := raw[:1]
+	for _, s := range raw[1:] {
+		last := &merged[len(merged)-1]
+		if s.start <= last.end {
+			if s.end > last.end {
+				last.end = s.end
+			}
+		} else {
+			merged = append(merged, s)
+		}
+	}
+	return merged
 }
 
 func isPathHardDelimiter(c byte) bool {
@@ -959,16 +1020,22 @@ func hasFilePathExtension(tok string) bool {
 		return false
 	}
 	ext := base[dot+1:]
-	if len(ext) > 12 || !isASCIIAlpha(ext[0]) {
+	if !isASCIIAlnum(ext[0]) {
 		return false
 	}
-	for i := 1; i < len(ext); i++ {
+	hasAlpha := false
+	for i := 0; i < len(ext); i++ {
 		c := ext[i]
-		if !isASCIIAlpha(c) && (c < '0' || c > '9') {
-			return false
+		if isASCIIAlpha(c) {
+			hasAlpha = true
+			continue
 		}
+		if (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '+' || c == '#' || c == '~' {
+			continue
+		}
+		return false
 	}
-	return true
+	return hasAlpha
 }
 
 func stripLineColumnSuffix(tok string) string {
@@ -1015,6 +1082,10 @@ func isWhitespaceByte(c byte) bool {
 
 func isASCIIAlpha(c byte) bool {
 	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+func isASCIIAlnum(c byte) bool {
+	return isASCIIAlpha(c) || (c >= '0' && c <= '9')
 }
 
 func isURLSchemeChar(c byte) bool {

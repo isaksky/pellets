@@ -1135,3 +1135,44 @@ func TestImportPreviewRejectsExhaustedNumberAllocation(t *testing.T) {
 		t.Fatalf("real DB MaxInt64 + 1 pellet err = %v, want pellet_number_exhausted", err)
 	}
 }
+
+func TestImportPreviewAdjacentLinksAndExtendedFilenameProtection(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir()
+	srcDB := filepath.Join(dir, "src.db")
+	dstDB := filepath.Join(dir, "dst.db")
+
+	srcProj := registerTestProject(t, srcDB, "api")
+	srcPellets := openTestPelletRepo(t, srcDB)
+	if _, err := srcPellets.CreatePellet(ctx, srcProj, storage.NewPellet{
+		Title:       "First task",
+		Description: "Links [api-1](docs/x.md)[api-2](docs/y.md), files api-1.code-workspace and api-2.mobileprovision, URL https://example.com/?q='api-1', path docs/(api-2).md, prose (api-1), api-2.",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srcPellets.CreatePellet(ctx, srcProj, storage.NewPellet{
+		Title: "Second task",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	snap := exportProjectToFile(t, srcDB, "api", storage.ExportSelection{All: true}, filepath.Join(dir, "adj.sqlite"))
+
+	registerTestProject(t, dstDB, "core")
+	plan, err := planImportFromDB(t, dstDB, "core", snap, storage.ImportOptions{})
+	if err != nil {
+		t.Fatalf("plan: %v", err)
+	}
+	if !plan.Applicable || plan.PlanToken == "" {
+		t.Fatalf("expected applicable plan, conflicts=%+v", plan.Conflicts)
+	}
+
+	gotDesc := plan.PlannedPellets[0].RewrittenDesc
+	wantDesc := "Links [core-1](docs/x.md)[core-2](docs/y.md), files api-1.code-workspace and api-2.mobileprovision, URL https://example.com/?q='api-1', path docs/(api-2).md, prose (core-1), core-2."
+	if gotDesc != wantDesc {
+		t.Fatalf("rewritten description =\n%q\nwant:\n%q", gotDesc, wantDesc)
+	}
+	if plan.Counts.TextReplacements != 4 || plan.Counts.TextSkippedProtected != 4 {
+		t.Fatalf("unexpected text match counts: replacements=%d skipped_protected=%d", plan.Counts.TextReplacements, plan.Counts.TextSkippedProtected)
+	}
+}

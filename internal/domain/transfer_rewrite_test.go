@@ -268,3 +268,143 @@ func TestScanPelletReferencesURLApostrophesAndParenthesizedPaths(t *testing.T) {
 		}
 	}
 }
+
+func TestScanPelletReferencesAdjacentMarkdownLinksAndExtendedFilenames(t *testing.T) {
+	t.Parallel()
+
+	text := strings.Join([]string{
+		"[api-1](docs/x.md)[api-2](docs/y.md)",
+		"[api-1](docs/api-1.md)[api-2](docs/api-2.md)",
+		"[api-1](docs/(api-7).md)[api-2](docs/(api-8).md)",
+		`[api-1](docs/x.md "see api-3")[api-2](docs/y.md) and [api-1](docs/x.md (docs/title.md))[api-2](docs/y.md)`,
+		"![api-1](img/a.png)![api-2](img/b.png) and [api-1](docs/x.md)[api-2] and [docs/x.md]()[api-2](docs/y.md)",
+		"[api-1](https://example.com/?q='api-7')[api-2](docs/(api-8).md)",
+		"[api-1]:docs/api-2.md",
+		"Files: api-7.code-workspace, api-7.mobileprovision, api-7.provisioningprofile, api-7.sqlite-wal, api-7.sqlite-journal.",
+		"More files: api-7.c++, api-7.f#, api-7.backup_1, api-7.json~, api-7.7z, (api-7).code-workspace, api-7.code-workspace:12:4, (api-7.mobileprovision).",
+		"Prose: api-7., api-7, api-7; api-7: api-7! api-7? (api-7). [api-7]. api-7... ...api-7 api-7..api-8 obj.method(api-7). arr.items[api-7] api-7.\u201d",
+	}, "\n")
+
+	matches := ScanPelletReferencesForImport(text, []string{"api"})
+	type wantMatch struct {
+		token      string
+		protection TextProtectionReason
+		line       int
+	}
+	want := []wantMatch{
+		// Line 1: adjacent links isolate destinations from following labels
+		{"api-1", TextProtectionNone, 1},
+		{"api-2", TextProtectionNone, 1},
+		// Line 2: adjacent links with IDs in both labels and destinations
+		{"api-1", TextProtectionNone, 2},
+		{"api-1", TextProtectionMarkdownLinkDestination, 2},
+		{"api-2", TextProtectionNone, 2},
+		{"api-2", TextProtectionMarkdownLinkDestination, 2},
+		// Line 3: adjacent links with parenthesized paths in destinations
+		{"api-1", TextProtectionNone, 3},
+		{"api-7", TextProtectionMarkdownLinkDestination, 3},
+		{"api-2", TextProtectionNone, 3},
+		{"api-8", TextProtectionMarkdownLinkDestination, 3},
+		// Line 4: adjacent links with quoted or parenthesized titles
+		{"api-1", TextProtectionNone, 4},
+		{"api-3", TextProtectionNone, 4},
+		{"api-2", TextProtectionNone, 4},
+		{"api-1", TextProtectionNone, 4},
+		{"api-2", TextProtectionNone, 4},
+		// Line 5: adjacent images, link followed by bracketed label, and empty destination link
+		{"api-1", TextProtectionNone, 5},
+		{"api-2", TextProtectionNone, 5},
+		{"api-1", TextProtectionNone, 5},
+		{"api-2", TextProtectionNone, 5},
+		{"api-2", TextProtectionNone, 5},
+		// Line 6: adjacent links combining URL apostrophe and parenthesized path destinations
+		{"api-1", TextProtectionNone, 6},
+		{"api-7", TextProtectionMarkdownLinkDestination, 6},
+		{"api-2", TextProtectionNone, 6},
+		{"api-8", TextProtectionMarkdownLinkDestination, 6},
+		// Line 7: reference link definition without space after colon
+		{"api-1", TextProtectionNone, 7},
+		{"api-2", TextProtectionMarkdownLinkDestination, 7},
+		// Line 8: long and hyphenated file extensions
+		{"api-7", TextProtectionFilePath, 8},
+		{"api-7", TextProtectionFilePath, 8},
+		{"api-7", TextProtectionFilePath, 8},
+		{"api-7", TextProtectionFilePath, 8},
+		{"api-7", TextProtectionFilePath, 8},
+		// Line 9: non-alphanumeric extensions, digit-prefixed ext, parens, line:col
+		{"api-7", TextProtectionFilePath, 9},
+		{"api-7", TextProtectionFilePath, 9},
+		{"api-7", TextProtectionFilePath, 9},
+		{"api-7", TextProtectionFilePath, 9},
+		{"api-7", TextProtectionFilePath, 9},
+		{"api-7", TextProtectionFilePath, 9},
+		{"api-7", TextProtectionFilePath, 9},
+		{"api-7", TextProtectionFilePath, 9},
+		// Line 10: ordinary prose punctuation and member access remain rewritable
+		{"api-7", TextProtectionNone, 10},
+		{"api-7", TextProtectionNone, 10},
+		{"api-7", TextProtectionNone, 10},
+		{"api-7", TextProtectionNone, 10},
+		{"api-7", TextProtectionNone, 10},
+		{"api-7", TextProtectionNone, 10},
+		{"api-7", TextProtectionNone, 10},
+		{"api-7", TextProtectionNone, 10},
+		{"api-7", TextProtectionNone, 10},
+		{"api-7", TextProtectionNone, 10},
+		{"api-7", TextProtectionNone, 10},
+		{"api-8", TextProtectionNone, 10},
+		{"api-7", TextProtectionNone, 10},
+		{"api-7", TextProtectionNone, 10},
+		{"api-7", TextProtectionNone, 10},
+	}
+
+	if len(matches) != len(want) {
+		for i, m := range matches {
+			t.Logf("got[%d]: line=%d col=%d token=%q prot=%q snippet=%q", i, m.Line, m.Column, m.Token, m.Protection, m.Snippet)
+		}
+		t.Fatalf("got %d matches, want %d", len(matches), len(want))
+	}
+	for i, w := range want {
+		got := matches[i]
+		if got.Token != w.token || got.Protection != w.protection || got.Line != w.line {
+			t.Errorf("match[%d] = (token=%q prot=%q line=%d), want (token=%q prot=%q line=%d) snippet=%q",
+				i, got.Token, got.Protection, got.Line, w.token, w.protection, w.line, got.Snippet)
+		}
+	}
+
+	replacements := make(map[int]string)
+	for i, m := range matches {
+		if m.Protection == TextProtectionNone {
+			replacements[i] = "core-" + strings.TrimPrefix(m.Token, "api-")
+		}
+	}
+	rewritten := RewritePelletReferencesOnce(text, matches, replacements)
+	for _, mustStay := range []string{
+		"api-7.code-workspace",
+		"api-7.mobileprovision",
+		"api-7.provisioningprofile",
+		"api-7.sqlite-wal",
+		"api-7.c++",
+		"api-7.f#",
+		"api-7.backup_1",
+		"api-7.json~",
+		"api-7.7z",
+		"(api-7).code-workspace",
+		"docs/(api-7).md",
+	} {
+		if !strings.Contains(rewritten, mustStay) {
+			t.Fatalf("expected protected %q to stay unchanged in:\n%s", mustStay, rewritten)
+		}
+	}
+	for _, mustRewrite := range []string{
+		"[core-1](docs/x.md)[core-2](docs/y.md)",
+		"[core-1](docs/api-1.md)[core-2](docs/api-2.md)",
+		"[core-1](docs/(api-7).md)[core-2](docs/(api-8).md)",
+		"![core-1](img/a.png)![core-2](img/b.png)",
+		"[core-1]:docs/api-2.md",
+	} {
+		if !strings.Contains(rewritten, mustRewrite) {
+			t.Fatalf("expected unprotected rewrite %q in:\n%s", mustRewrite, rewritten)
+		}
+	}
+}
