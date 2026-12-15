@@ -81,12 +81,12 @@ type ImportReferencedPellet struct {
 // ImportDestinationState holds all consistent read-only facts from the
 // destination database needed to build a deterministic import plan.
 type ImportDestinationState struct {
-	DatabaseID          string
-	ProjectID           int64
-	ProjectCode         string
-	Aliases             []string
-	NextPelletNumber    int64
-	ExistingPelletCount int
+	DatabaseID           string
+	ProjectID            int64
+	ProjectCode          string
+	Aliases              []string
+	NextPelletNumber     int64
+	ExistingPelletCount  int
 	ExistingActiveCount  int
 	ExistingMaxPriority  *int64
 	Groups               []ImportDestinationGroup
