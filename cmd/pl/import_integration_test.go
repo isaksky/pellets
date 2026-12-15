@@ -7,7 +7,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -288,5 +290,261 @@ func TestCompiledImportRejectsOlderSchemaAndHotJournalWithoutWrites(t *testing.T
 	afterHotJournal, err := os.ReadFile(hotJournalPath)
 	if err != nil || !bytes.Equal(beforeHotDB, afterHotDB) || !bytes.Equal(journalPayload, afterHotJournal) {
 		t.Fatalf("import preview modified hot-journal database or journal")
+	}
+}
+
+func TestCompiledImportApplyEndToEndRetriesConcurrencyAndReadiness(t *testing.T) {
+	executable := buildFoundationExecutable(t)
+
+	root := t.TempDir()
+	srcRepo := filepath.Join(root, "api")
+	dstRepo := filepath.Join(root, "core")
+	preserveRepo := filepath.Join(root, "preserve")
+	uninitRepo := filepath.Join(root, "uninit")
+	for _, dir := range []string{srcRepo, dstRepo, preserveRepo, uninitRepo} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := foundationGitCommand(dir, "init", "-q"); err != nil {
+			t.Fatalf("git init %s: %v\n%s", dir, err, out)
+		}
+	}
+
+	// Build source project "api" (renamed from "svc") with:
+	// - parser group (with context), empty-group
+	// - api-1: closed target (later purged -> missing review target!)
+	// - api-2: closed target (surviving, with external-id, model, reasoning-effort)
+	// - api-3: claimed (in_progress) pellet referencing svc-2 and omitted api-99
+	// - api-4: deferred (maybe_later) pellet
+	// - api-5: review checkpoint targeting [api-1 (purged), api-2 (closed)] -> READY
+	// - api-6: review checkpoint targeting [api-2 (closed), api-3 (claimed->open)] -> NOT READY
+	// - api-7: highest pellet closed and purged (so next_pellet_number = 8 with purged highest!)
+	mustFoundationSuccess(t, runFoundationCLIWithBlockedStdin(t, executable, srcRepo, "init-db"), "init-db")
+	mustFoundationSuccess(t, runFoundationCLIWithBlockedStdin(t, executable, srcRepo, "project", "show"), "project show")
+	mustFoundationSuccess(t, runFoundationCLIWithBlockedStdin(t, executable, srcRepo, "project", "rename", "svc"), "project rename")
+	mustFoundationSuccess(t, runFoundationCLIWithBlockedStdin(t, executable, srcRepo, "project", "rename", "api"), "project rename")
+	mustFoundationSuccess(t, runFoundationCLIWithBlockedStdin(t, executable, srcRepo, "group", "create", "parser", "--context", "Parser notes see svc-2 and [link](docs/api-2.md).\n"), "group create")
+	mustFoundationSuccess(t, runFoundationCLIWithBlockedStdin(t, executable, srcRepo, "group", "create", "empty-group", "--context", "Empty group context.\n"), "group create")
+
+	pPurgedTarget := decodeCompiledPelletRef(t, runFoundationCLIWithBlockedStdin(t, executable, srcRepo, "add", "Purged target"))
+	mustFoundationSuccess(t, runFoundationCLIWithBlockedStdin(t, executable, srcRepo, "close", pPurgedTarget), "close")
+
+	pClosed := decodeCompiledPelletRef(t, runFoundationCLIWithBlockedStdin(t, executable, srcRepo, "add", "Closed target",
+		"--group", "parser", "--description", "SearchableClosedToken",
+		"--external-id", "gh:acme/api#2", "--model", "model-a", "--reasoning-effort", "high"))
+	mustFoundationSuccess(t, runFoundationCLIWithBlockedStdin(t, executable, srcRepo, "close", pClosed), "close")
+
+	pClaimed := decodeCompiledPelletRef(t, runFoundationCLIWithBlockedStdin(t, executable, srcRepo, "add", "Claimed item",
+		"--group", "parser", "--description", "After svc-2 see `pl show api-4`, url https://example.com/api-2, and omitted api-99."))
+	mustFoundationSuccess(t, runFoundationCLIWithBlockedStdin(t, executable, srcRepo, "start", pClaimed), "start")
+
+	pDeferred := decodeCompiledPelletRef(t, runFoundationCLIWithBlockedStdin(t, executable, srcRepo, "add", "Deferred item",
+		"--maybe-later", "--description", "SearchableDeferredToken"))
+
+	cpReady := decodeCompiledPelletRef(t, runFoundationCLIWithBlockedStdin(t, executable, srcRepo, "add", "Ready review",
+		"--review-targets", pPurgedTarget+","+pClosed))
+	cpWaiting := decodeCompiledPelletRef(t, runFoundationCLIWithBlockedStdin(t, executable, srcRepo, "add", "Waiting review",
+		"--review-targets", pClosed+","+pClaimed))
+	_ = pDeferred
+	_ = cpReady
+	_ = cpWaiting
+
+	// Purge api-1 only by deleting closed api-1 directly? Better: close pHighest, purge api-1 BEFORE closing pClosed?
+	// We already closed pPurgedTarget and pClosed; re-open pClosed temporarily, purge closed (purges api-1!), then re-close pClosed!
+	mustFoundationSuccess(t, runFoundationCLIWithBlockedStdin(t, executable, srcRepo, "reopen", pClosed), "reopen")
+	mustFoundationSuccess(t, runFoundationCLIWithBlockedStdin(t, executable, srcRepo, "purge", "--project", "api", "--yes"), "purge")
+	pHighest := decodeCompiledPelletRef(t, runFoundationCLIWithBlockedStdin(t, executable, srcRepo, "add", "Purged highest"))
+	mustFoundationSuccess(t, runFoundationCLIWithBlockedStdin(t, executable, srcRepo, "close", pHighest), "close")
+	mustFoundationSuccess(t, runFoundationCLIWithBlockedStdin(t, executable, srcRepo, "purge", "--project", "api", "--yes"), "purge")
+	mustFoundationSuccess(t, runFoundationCLIWithBlockedStdin(t, executable, srcRepo, "close", pClosed), "close")
+
+	wholeFile := filepath.Join(root, "whole.sqlite")
+	mustFoundationSuccess(t, runFoundationCLIWithBlockedStdin(t, executable, srcRepo, "export", wholeFile, "--all"), "export")
+
+	// 0. Uninitialized repo with --apply must NEVER bootstrap .pellets.
+	uninitRes := runFoundationCLIWithBlockedStdin(t, executable, uninitRepo, "import", wholeFile, "--apply", "imp_fake")
+	if uninitRes.exit != 3 || !strings.Contains(uninitRes.stderr, `"code":"database_not_found"`) {
+		t.Fatalf("uninitialized apply = %+v", uninitRes)
+	}
+	if _, err := os.Stat(filepath.Join(uninitRepo, ".pellets")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("import apply bootstrapped .pellets in uninitialized repo: %v", err)
+	}
+
+	// 1. --preserve-numbers end-to-end on fresh empty repo!
+	mustFoundationSuccess(t, runFoundationCLIWithBlockedStdin(t, executable, preserveRepo, "init-db"), "init-db")
+	mustFoundationSuccess(t, runFoundationCLIWithBlockedStdin(t, executable, preserveRepo, "project", "show"), "project show")
+	mustFoundationSuccess(t, runFoundationCLIWithBlockedStdin(t, executable, preserveRepo, "project", "rename", "pres"), "project rename")
+
+	presPreviewRes := runFoundationCLIWithBlockedStdin(t, executable, preserveRepo, "import", wholeFile, "--preserve-numbers", "--keep-unmapped")
+	mustFoundationSuccess(t, presPreviewRes, "import")
+	var presPreview struct {
+		Data struct {
+			Applicable   bool   `json:"applicable"`
+			PlanToken    string `json:"plan_token"`
+			Reservations []struct {
+				SourceID      string `json:"source_id"`
+				DestinationID string `json:"destination_id"`
+			} `json:"reservations"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(presPreviewRes.stdout), &presPreview); err != nil {
+		t.Fatal(err)
+	}
+	if !presPreview.Data.Applicable || presPreview.Data.PlanToken == "" || len(presPreview.Data.Reservations) != 1 || presPreview.Data.Reservations[0].DestinationID != "pres-1" {
+		t.Fatalf("unexpected preserve preview: %+v", presPreview.Data)
+	}
+	presApplyRes := runFoundationCLIWithBlockedStdin(t, executable, preserveRepo, "import", wholeFile, "--preserve-numbers", "--keep-unmapped", "--apply", presPreview.Data.PlanToken)
+	mustFoundationSuccess(t, presApplyRes, "import")
+	if !strings.Contains(presApplyRes.stdout, `"applied":true`) || !strings.Contains(presApplyRes.stdout, `"replayed":false`) || !strings.Contains(presApplyRes.stdout, `"next_pellet_number_after":8`) {
+		t.Fatalf("unexpected preserve apply output: %s", presApplyRes.stdout)
+	}
+	// Reserved pres-1 must NOT exist as a live pellet!
+	if showMissing := runFoundationCLIWithBlockedStdin(t, executable, preserveRepo, "show", "pres-1"); showMissing.exit != 3 || !strings.Contains(showMissing.stderr, `"code":"pellet_not_found"`) {
+		t.Fatalf("expected pres-1 missing, got %+v", showMissing)
+	}
+	// Next allocated pellet must be pres-8 (preserving purged highest #7)!
+	nextPresRef := decodeCompiledPelletRef(t, runFoundationCLIWithBlockedStdin(t, executable, preserveRepo, "add", "After preserve"))
+	if nextPresRef != "pres-8" {
+		t.Fatalf("expected pres-8 after preserve import, got %s", nextPresRef)
+	}
+	// Ready review pres-5 is claimable via start; waiting review pres-6 is rejected with review_checkpoint_not_ready!
+	if startWait := runFoundationCLIWithBlockedStdin(t, executable, preserveRepo, "start", "pres-6"); startWait.exit != 4 || !strings.Contains(startWait.stderr, `"code":"review_checkpoint_not_ready"`) {
+		t.Fatalf("expected pres-6 not ready, got %+v", startWait)
+	}
+	mustFoundationSuccess(t, runFoundationCLIWithBlockedStdin(t, executable, preserveRepo, "start", "pres-5"), "start")
+	mustFoundationSuccess(t, runFoundationCLIWithBlockedStdin(t, executable, preserveRepo, "release", "pres-5"), "release")
+	// FTS search finds closed and deferred imported pellets!
+	searchClosed := runFoundationCLIWithBlockedStdin(t, executable, preserveRepo, "search", "SearchableClosedToken")
+	mustFoundationSuccess(t, searchClosed, "search")
+	if !strings.Contains(searchClosed.stdout, `"id":"pres-2"`) {
+		t.Fatalf("expected search to find closed pres-2, got %s", searchClosed.stdout)
+	}
+	searchDef := runFoundationCLIWithBlockedStdin(t, executable, preserveRepo, "search", "SearchableDeferredToken")
+	mustFoundationSuccess(t, searchDef, "search")
+	if !strings.Contains(searchDef.stdout, `"id":"pres-4"`) {
+		t.Fatalf("expected search to find deferred pres-4, got %s", searchDef.stdout)
+	}
+
+	// 2. Destination "core" with existing group "parser" and core-1:
+	// Test stale plan rejection after group edit, concurrent CLI apply race, replay, and --copy-again!
+	mustFoundationSuccess(t, runFoundationCLIWithBlockedStdin(t, executable, dstRepo, "init-db"), "init-db")
+	mustFoundationSuccess(t, runFoundationCLIWithBlockedStdin(t, executable, dstRepo, "project", "show"), "project show")
+	mustFoundationSuccess(t, runFoundationCLIWithBlockedStdin(t, executable, dstRepo, "project", "rename", "core"), "project rename")
+	createGrpRes := runFoundationCLIWithBlockedStdin(t, executable, dstRepo, "group", "create", "parser", "--context", "Initial core context.\n")
+	mustFoundationSuccess(t, createGrpRes, "group create")
+	var grpEnv struct {
+		Data struct {
+			ID       int64 `json:"id"`
+			Revision int64 `json:"revision"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(createGrpRes.stdout), &grpEnv); err != nil {
+		t.Fatal(err)
+	}
+	c1 := decodeCompiledPelletRef(t, runFoundationCLIWithBlockedStdin(t, executable, dstRepo, "add", "Core background"))
+
+	// Preview with --use-group parser parser --map-ref api-99 core-1
+	stalePreviewRes := runFoundationCLIWithBlockedStdin(t, executable, dstRepo, "import", wholeFile,
+		"--use-group", "parser", "parser", "--map-ref", "api-99", c1)
+	mustFoundationSuccess(t, stalePreviewRes, "import")
+	var tokEnv struct {
+		Data struct {
+			Applicable bool   `json:"applicable"`
+			PlanToken  string `json:"plan_token"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(stalePreviewRes.stdout), &tokEnv); err != nil {
+		t.Fatal(err)
+	}
+	if !tokEnv.Data.Applicable || tokEnv.Data.PlanToken == "" {
+		t.Fatalf("expected applicable preview: %s", stalePreviewRes.stdout)
+	}
+
+	// Edit parser group context after preview -> apply MUST reject stale_import_plan!
+	mustFoundationSuccess(t, runFoundationCLIWithBlockedStdin(t, executable, dstRepo,
+		"group", "edit", "1", "--context", "Changed core context.\n", "--revision", "1"), "group edit")
+	staleApply := runFoundationCLIWithBlockedStdin(t, executable, dstRepo, "import", wholeFile,
+		"--use-group", "parser", "parser", "--map-ref", "api-99", c1, "--apply", tokEnv.Data.PlanToken)
+	if staleApply.exit != 4 || !strings.Contains(staleApply.stderr, `"code":"stale_import_plan"`) {
+		t.Fatalf("expected stale_import_plan after group edit, got %+v", staleApply)
+	}
+
+	// Re-preview after group edit and race two compiled CLI processes with the exact same apply token!
+	freshPreviewRes := runFoundationCLIWithBlockedStdin(t, executable, dstRepo, "import", wholeFile,
+		"--use-group", "parser", "parser", "--map-ref", "api-99", c1)
+	mustFoundationSuccess(t, freshPreviewRes, "import")
+	tokEnv.Data.PlanToken = ""
+	if err := json.Unmarshal([]byte(freshPreviewRes.stdout), &tokEnv); err != nil {
+		t.Fatal(err)
+	}
+	if !tokEnv.Data.Applicable || tokEnv.Data.PlanToken == "" {
+		t.Fatalf("expected fresh token: %s", freshPreviewRes.stdout)
+	}
+
+	type cliApplyEnv struct {
+		Data struct {
+			Applied  bool `json:"applied"`
+			Replayed bool `json:"replayed"`
+			IDMap    []struct {
+				SourceID      string `json:"source_id"`
+				DestinationID string `json:"destination_id"`
+			} `json:"id_map"`
+		} `json:"data"`
+	}
+	var raceWG sync.WaitGroup
+	raceRes := make([]foundationResult, 2)
+	gate := make(chan struct{})
+	for i := 0; i < 2; i++ {
+		raceWG.Add(1)
+		go func(idx int) {
+			defer raceWG.Done()
+			<-gate
+			raceRes[idx] = runFoundationCLIWithBlockedStdin(t, executable, dstRepo, "import", wholeFile,
+				"--use-group", "parser", "parser", "--map-ref", "api-99", c1, "--apply", tokEnv.Data.PlanToken)
+		}(i)
+	}
+	close(gate)
+	raceWG.Wait()
+
+	var parsed [2]cliApplyEnv
+	freshHits, replayHits := 0, 0
+	for i := 0; i < 2; i++ {
+		mustFoundationSuccess(t, raceRes[i], "import")
+		if err := json.Unmarshal([]byte(raceRes[i].stdout), &parsed[i]); err != nil {
+			t.Fatalf("decode race %d: %v\n%s", i, err, raceRes[i].stdout)
+		}
+		if !parsed[i].Data.Applied {
+			t.Fatalf("race %d not applied: %+v", i, parsed[i].Data)
+		}
+		if parsed[i].Data.Replayed {
+			replayHits++
+		} else {
+			freshHits++
+		}
+	}
+	if freshHits != 1 || replayHits != 1 || !reflect.DeepEqual(parsed[0].Data.IDMap, parsed[1].Data.IDMap) {
+		t.Fatalf("expected 1 fresh + 1 replay with identical IDMap: %+v vs %+v", parsed[0].Data, parsed[1].Data)
+	}
+
+	// Verify intentional repeat copy requires --copy-again and works when supplied!
+	copyBlocked := runFoundationCLIWithBlockedStdin(t, executable, dstRepo, "import", wholeFile,
+		"--use-group", "parser", "parser", "--rename-group", "empty-group", "empty-group-2", "--map-ref", "api-99", c1)
+	mustFoundationSuccess(t, copyBlocked, "import")
+	if !strings.Contains(copyBlocked.stdout, `"kind":"already_imported"`) || strings.Contains(copyBlocked.stdout, `"plan_token":"imp_`) {
+		t.Fatalf("expected already_imported conflict without --copy-again: %s", copyBlocked.stdout)
+	}
+	copyPreview := runFoundationCLIWithBlockedStdin(t, executable, dstRepo, "import", wholeFile,
+		"--copy-again", "--use-group", "parser", "parser", "--rename-group", "empty-group", "empty-group-2", "--map-ref", "api-99", c1)
+	mustFoundationSuccess(t, copyPreview, "import")
+	tokEnv.Data.PlanToken = ""
+	if err := json.Unmarshal([]byte(copyPreview.stdout), &tokEnv); err != nil {
+		t.Fatal(err)
+	}
+	copyApply := runFoundationCLIWithBlockedStdin(t, executable, dstRepo, "import", wholeFile,
+		"--copy-again", "--use-group", "parser", "parser", "--rename-group", "empty-group", "empty-group-2", "--map-ref", "api-99", c1,
+		"--apply", tokEnv.Data.PlanToken)
+	mustFoundationSuccess(t, copyApply, "import")
+	if !strings.Contains(copyApply.stdout, `"replayed":false`) {
+		t.Fatalf("expected fresh copy-again apply: %s", copyApply.stdout)
 	}
 }

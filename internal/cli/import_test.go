@@ -198,3 +198,96 @@ func decodeImportPreviewData(t *testing.T, raw string) importPreviewData {
 	}
 	return envelope.Data
 }
+
+func decodeImportApplyData(t *testing.T, raw string) importApplyData {
+	t.Helper()
+	var envelope struct {
+		SchemaVersion int             `json:"schema_version"`
+		Command       string          `json:"command"`
+		Data          importApplyData `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(raw), &envelope); err != nil {
+		t.Fatalf("decode import apply JSON %q: %v", raw, err)
+	}
+	if envelope.SchemaVersion != 1 || envelope.Command != "import" {
+		t.Fatalf("unexpected envelope: %+v", envelope)
+	}
+	return envelope.Data
+}
+
+func TestImportCLIApplyReplayAndCopyAgainWorkflow(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	srcRoot := filepath.Join(base, "api")
+	dstRoot := filepath.Join(base, "core")
+	for _, dir := range []string{srcRoot, dstRoot} {
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		runGitTest(t, dir, "init", "-q")
+	}
+
+	current := srcRoot
+	a := projectTestApp(&current)
+	runPelletCommand(t, a, "init-db")
+	runPelletCommand(t, a, "project", "show")
+	runPelletCommand(t, a, "project", "rename", "api")
+	runPelletCommand(t, a, "group", "create", "parser", "--context", "Parser notes for api-1.\n")
+	p1 := decodeExportPellet(t, runPelletCommand(t, a, "add", "Parse tokens", "--group", "parser",
+		"--description", "Check api-2 for follow-up."))
+	_ = decodeExportPellet(t, runPelletCommand(t, a, "add", "Parse expr", "--group", "parser"))
+	_ = p1
+	transferFile := filepath.Join(base, "parser.sqlite")
+	runPelletCommand(t, a, "export", transferFile, "--all")
+
+	current = dstRoot
+	runPelletCommand(t, a, "init-db")
+	runPelletCommand(t, a, "project", "show")
+	runPelletCommand(t, a, "project", "rename", "core")
+	runPelletCommand(t, a, "group", "create", "parser", "--context", "Existing core context.\n")
+
+	// 1. Preview with --rename-group parser parser-v2 -> gets plan_token.
+	preview := decodeImportPreviewData(t, runPelletCommand(t, a, "import", transferFile, "--rename-group", "parser", "parser-v2"))
+	if !preview.Applicable || preview.PlanToken == "" {
+		t.Fatalf("expected applicable preview: %+v", preview)
+	}
+
+	// 2. Apply via JSON -> committed fresh (replayed=false).
+	applied := decodeImportApplyData(t, runPelletCommand(t, a, "import", transferFile, "--rename-group", "parser", "parser-v2", "--apply", preview.PlanToken))
+	if applied.Mode != "apply" || !applied.Applied || applied.Replayed || len(applied.IDMap) != 2 || applied.IDMap[0].DestinationID != "core-1" {
+		t.Fatalf("unexpected applied result: %+v", applied)
+	}
+
+	// 3. Retry same --apply TOKEN in human mode -> replayed receipt, zero new inserts!
+	humanReplay, humanErr, humanExit := runRawApp(a, "import", transferFile, "--rename-group", "parser", "parser-v2", "--apply", preview.PlanToken)
+	if humanExit != 0 || humanErr != "" {
+		t.Fatalf("human replay: exit=%d stdout=%q stderr=%q", humanExit, humanReplay, humanErr)
+	}
+	for _, want := range []string{
+		"Import replayed (already committed): 2 pellets and 1 groups from api into core",
+		"api-1 -> core-1",
+		"Receipt token: " + preview.PlanToken,
+	} {
+		if !strings.Contains(humanReplay, want) {
+			t.Fatalf("human replay missing %q:\n%s", want, humanReplay)
+		}
+	}
+
+	// 4. Re-preview without --copy-again is blocked (already_imported); apply with bad token returns import_already_applied (exit 4).
+	blocked := decodeImportPreviewData(t, runPelletCommand(t, a, "import", transferFile, "--rename-group", "parser", "parser-v3"))
+	if blocked.Applicable || blocked.PlanToken != "" || len(blocked.Conflicts) == 0 || blocked.Conflicts[0].Kind != "already_imported" {
+		t.Fatalf("expected already_imported conflict: %+v", blocked)
+	}
+	errAlready := runPelletError(t, a, 4, "import", transferFile, "--rename-group", "parser", "parser-v3", "--apply", "imp_other")
+	assertCompactErrorCode(t, errAlready, "import_already_applied")
+
+	// 5. Intentional repeat copy with --copy-again + --use-group -> fresh apply succeeds!
+	copyPreview := decodeImportPreviewData(t, runPelletCommand(t, a, "import", transferFile, "--copy-again", "--use-group", "parser", "parser"))
+	if !copyPreview.Applicable || copyPreview.PlanToken == "" || copyPreview.PlanToken == preview.PlanToken {
+		t.Fatalf("expected fresh copy-again token: %+v", copyPreview)
+	}
+	copyApplied := decodeImportApplyData(t, runPelletCommand(t, a, "import", transferFile, "--copy-again", "--use-group", "parser", "parser", "--apply", copyPreview.PlanToken))
+	if copyApplied.Replayed || len(copyApplied.IDMap) != 2 || copyApplied.IDMap[0].DestinationID != "core-3" {
+		t.Fatalf("unexpected copy-again applied result: %+v", copyApplied)
+	}
+}
