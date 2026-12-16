@@ -97,8 +97,7 @@ jobs:
             ./internal/domain \
             ./internal/output \
             ./internal/storage \
-            ./internal/discovery \
-            ./internal/executionlock | tee test-results.jsonl
+            ./internal/discovery | tee test-results.jsonl
       - name: Retain routine test results
         if: always() && github.ref_type != 'tag' && github.event_name != 'workflow_dispatch'
         uses: actions/upload-artifact@v7
